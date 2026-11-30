@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise modifier release and focus guards without sending real X11 input."""
 
+import os
 from pathlib import Path
 import runpy
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ from unittest.mock import Mock, call, patch
 SOURCE = Path(__file__).resolve().parent.parent / "executable_ghostty-tmux-mode"
 if not SOURCE.exists():
     SOURCE = SOURCE.with_name("ghostty-tmux-mode")
+os.environ["GHOSTTY_TMUX_MODE_LOG"] = ""  # Keep test runs out of the restore log.
 main = runpy.run_path(str(SOURCE))["main"]
 GLOBALS = main.__globals__
 

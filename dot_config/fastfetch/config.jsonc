@@ -77,8 +77,6 @@
     "disk",
     "netio",
     "battery",
-    "media",
-    "break",
-    "colors"
+    "media"
   ]
 }
