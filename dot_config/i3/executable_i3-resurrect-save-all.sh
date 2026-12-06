@@ -10,8 +10,6 @@ META_DIR="${I3_RESURRECT_META_DIR:-$HOME/.config/i3/resurrect-meta}"
 SWALLOW="${I3_RESURRECT_SWALLOW:-class,instance,title}"
 SYSTEM_PYTHON="${I3_SYSTEM_PYTHON:-/usr/bin/python3}"
 resurrect_paths
-ZEN_URL_STATE_HELPER="${I3_RESURRECT_ZEN_HELPER:-$DIR/zen-url-state.py}"
-[ -r "$ZEN_URL_STATE_HELPER" ] || ZEN_URL_STATE_HELPER="$DIR/executable_zen-url-state.py"
 GHOSTTY_SESSION_HELPER="${I3_RESURRECT_GHOSTTY_HELPER:-$DIR/ghostty-session-state.py}"
 [ -r "$GHOSTTY_SESSION_HELPER" ] || GHOSTTY_SESSION_HELPER="$DIR/executable_ghostty-session-state.py"
 HELIUM_DESKTOP_FILE="${HELIUM_DESKTOP_FILE:-$HOME/.local/share/applications/helium.desktop}"
@@ -194,22 +192,6 @@ capture_zathura_page_state() {
                 '{workspace: $workspace, window_id: $window_id, pid: $pid, filename: $filename, page: $page}'
         done
     } | jq -s '.'
-}
-
-capture_zen_page_state() {
-    if [ ! -x "$SYSTEM_PYTHON" ] || [ ! -r "$ZEN_URL_STATE_HELPER" ]; then
-        printf '[]\n'
-        return 0
-    fi
-
-    local tree
-    tree="$(cat "$META_DIR/tree.json")" || {
-        printf '[]\n'
-        return 0
-    }
-
-    ZEN_PROFILE_ROOTS="${ZEN_PROFILE_ROOTS:-$HOME/.var/app/app.zen_browser.zen/.zen:$HOME/.zen}" \
-        "$SYSTEM_PYTHON" "$ZEN_URL_STATE_HELPER" <<< "$tree" || printf '[]\n'
 }
 
 capture_ghostty_session_state() {
@@ -509,7 +491,7 @@ resurrect_paths
 
 i3-msg -t get_tree | resurrect_state capture-group "$STATE_DIR" "$META_DIR" --group "$SOURCE_GROUP"
 capture_zathura_page_state > "$ZATHURA_PAGES_FILE"
-capture_zen_page_state > "$ZEN_PAGES_FILE"
+resurrect_state capture-browser-pages "$STATE_DIR" "$META_DIR" "${I3_RESURRECT_BROWSER_PAGES:-}"
 capture_ghostty_session_state > "$GHOSTTY_SESSIONS_FILE"
 capture_labroute_state > "$LABROUTE_FILE"
 
@@ -529,6 +511,9 @@ while IFS= read -r workspace || [ -n "$workspace" ]; do
 done < "$WORKSPACES_FILE"
 
 resurrect_state normalize-group "$STATE_DIR" "$META_DIR" --group "$SOURCE_GROUP"
-resurrect_state publish "$PROFILE_STATE_DIR" "$PROFILE_META_DIR" "${STAGING##*/}"
+browser_warning="$(resurrect_state publish "$PROFILE_STATE_DIR" "$PROFILE_META_DIR" "${STAGING##*/}")"
 STAGING=""
-notify "Saved group $SOURCE_GROUP: $saved workspace(s)."
+if [ -n "$browser_warning" ]; then
+    printf '%s\n' "$browser_warning"
+fi
+notify "Saved group $SOURCE_GROUP: $saved workspace(s).${browser_warning:+$'\n'$browser_warning}"

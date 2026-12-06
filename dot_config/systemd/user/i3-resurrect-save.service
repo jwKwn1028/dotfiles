@@ -5,5 +5,7 @@ Description=Save all i3 groups without driving the browser
 Type=oneshot
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=ZEN_LIVE_URL_CAPTURE=0
+# Skip during shutdown and logout; the script checks i3 itself.
+ExecCondition=/bin/sh -c '[ "$$(systemctl is-system-running)" != stopping ] && [ "$$(systemctl --user is-system-running)" != stopping ]'
 ExecStart=%h/.config/i3/i3-resurrect-session.py save --auto
 Nice=10

@@ -7,7 +7,7 @@ mkdir -p -- "${lock:h}" && : >>"$lock" && zmodload zsh/system || exit 1
 # fcntl locks stay in this process.
 if ! zsystem flock -t 0 "$lock" 2>/dev/null; then
   print -u2 'ta: waiting for the tmux restore...'
-  zsystem flock -t 30 "$lock" || { print -u2 'ta: a tmux restore is still running'; exit 1 }
+  zsystem flock -t 30 -i 0.02 "$lock" || { print -u2 'ta: a tmux restore is still running'; exit 1 }
 fi
 tmux has-session 2>/dev/null && exit 0
 
@@ -19,7 +19,9 @@ path+=("$HOME/.local/bin")  # Helpers used by tmux hooks.
 
 print -u2 'ta: restoring tmux sessions...'
 tmux new-session -d -s 0 || exit 1
-tmux run-shell "$HOME/.tmux/plugins/tmux-resurrect/scripts/restore.sh" && exit 0
+restore="$HOME/.local/bin/tmux-resurrect-restore-fast"
+[[ -x $restore ]] || restore="$HOME/.tmux/plugins/tmux-resurrect/scripts/restore.sh"
+tmux run-shell "${(q)restore}" && exit 0
 if [[ -n $session ]]; then
   tmux has-session -t "=$session"
 else

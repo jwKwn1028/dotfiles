@@ -9,11 +9,15 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import uuid
 
-from workspace_groups import GroupError, SCRATCH_CLASS, filtered_tree, identity, numbers, validate_view
+from workspace_groups import GroupError, SCRATCH_CLASS, filtered_tree, identity, numbers, source_path, validate_view
+
+
+BROWSERS = ("zen", "helium")
 
 
 def read_json(path):
@@ -114,7 +118,8 @@ def validate(state, meta):
             seen.add(key)
             if filename == "zen-pages.json":
                 require(entry.get("browser", "zen") in ("zen", "helium") and
-                        (entry.get("url") is None or isinstance(entry["url"], str)),
+                        (entry.get("url") is None or isinstance(entry["url"], str)) and
+                        isinstance(entry.get("launch_skipped", False), bool),
                         "invalid browser metadata")
             elif filename == "zathura-pages.json":
                 require(isinstance(entry.get("filename"), str) and
@@ -136,7 +141,7 @@ def validate(state, meta):
     return workspaces
 
 
-def validate_session(state, meta):
+def validate_session(state, meta, *, children=None):
     data = read_json(meta / "session.json")
     require(isinstance(data, dict) and data.get("version") == 1, "unsupported all-groups snapshot format")
     groups = data.get("groups")
@@ -154,6 +159,8 @@ def validate_session(state, meta):
         workspaces = validate(child_state, child_meta)
         require(all(workspace_order(name)[0] in range(1, 11) for name in workspaces), "invalid logical slots")
         occupied_workspaces(child_state, child_meta)
+        if children is not None:
+            children[group] = child_state, child_meta
     return data
 
 
@@ -225,23 +232,99 @@ def sync_generation(directory):
             os.close(fd)
 
 
+def browser_scopes(state, meta, children=None):
+    if children is not None:
+        return [(group, paths[1]) for group, paths in children.items()]
+    session = meta / "session.json"
+    if session.is_file():
+        return [(group, resolve(state / group, meta / group)[1]) for group in read_json(session)["saved"]]
+    group_format = meta / "group-format.json"
+    group = read_json(group_format).get("source_group") if group_format.is_file() else None
+    return [(group, meta)]
+
+
+def complete_browser_capture(rows):
+    if not rows or any(not row.get("url") or row.get("capture_status") != "captured" for row in rows):
+        return False
+    records = [(row["session_file"], row["session_window_index"]) for row in rows
+               if isinstance(row.get("session_file"), str) and row["session_file"] not in ("", "live-address-bar") and
+               isinstance(row.get("session_window_index"), int)]
+    return len(set(records)) == len(records)
+
+
+def remember_browser_capture(recovery, browser, rows, *, allow_complete):
+    saved = [row for row in rows if isinstance(row, dict) and isinstance(row.get("url"), str) and row["url"]]
+    current = recovery.get(browser, [])
+    if allow_complete and len(saved) == len(rows) and complete_browser_capture(saved):
+        recovery[browser] = rows
+    elif len(saved) > len(current) and not complete_browser_capture(current):
+        recovery[browser] = [dict(row, capture_status="unverified") for row in saved]
+
+
+def read_browser_recovery(state, meta):
+    recovery = {}
+    try:
+        path = meta / "browser-recovery.json"
+        if path.is_file():
+            pages = read_json(path)
+            require(isinstance(pages, dict), "invalid browser recovery data")
+            for browser in BROWSERS:
+                rows = pages.get(browser, [])
+                require(isinstance(rows, list), "invalid browser recovery entries")
+                remember_browser_capture(recovery, browser, rows, allow_complete=True)
+        if any(not complete_browser_capture(recovery.get(browser)) for browser in BROWSERS):
+            for browser, rows in saved_browser_pages(state, meta).items():
+                remember_browser_capture(recovery, browser, rows, allow_complete=False)
+    except InterruptedError:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        print("Could not read the previous browser recovery data.", file=sys.stderr)
+    return recovery
+
+
 def publish(state, meta, generation):
     require(re.fullmatch(r"generation\.[A-Za-z0-9_-]+", generation), "invalid generation name")
     directory = state / "snapshots" / generation
-    validate(directory / "state", directory / "meta")
-    sync_generation(directory)
+    new_state, new_meta = directory / "state", directory / "meta"
+    validate(new_state, new_meta)
     previous = None
-    if (meta / "snapshot.json").exists():
-        resolve(state, meta)
-        previous = read_json(meta / "snapshot.json")["current"]
+    recovery = {}
+    manifest_path = meta / "snapshot.json"
+    if manifest_path.exists():
+        prior = resolve(state, meta)
+        manifest = read_json(manifest_path)
+        previous = manifest["current"]
+        recovery = read_browser_recovery(*prior)
+        if manifest.get("previous") and any(not complete_browser_capture(recovery.get(browser)) for browser in BROWSERS):
+            try:
+                older = resolve(state, meta, previous=True)
+            except InterruptedError:
+                raise
+            except (OSError, ValueError):
+                pass
+            else:
+                for browser, rows in read_browser_recovery(*older).items():
+                    current = recovery.get(browser, [])
+                    if not complete_browser_capture(current) and (
+                            complete_browser_capture(rows) or len(rows) > len(current)):
+                        recovery[browser] = rows
     else:
         previous = archive_legacy(state, meta)
         if previous:
-            sync_generation(state / "snapshots" / previous)
+            archived = state / "snapshots" / previous
+            recovery = read_browser_recovery(archived / "state", archived / "meta")
+            sync_generation(archived)
+    pages = saved_browser_pages(new_state, new_meta)
+    for browser, rows in pages.items():
+        remember_browser_capture(recovery, browser, rows, allow_complete=True)
+    if recovery:
+        atomic_json(new_meta / "browser-recovery.json", recovery)
+    sync_generation(directory)
     atomic_json(meta / "snapshot.json", {"version": 1, "current": generation, "previous": previous})
     for path in (state / "snapshots").glob("generation.*"):
         if path.name not in (generation, previous):
             shutil.rmtree(path, ignore_errors=True)
+    return browser_page_warning(pages)
 
 
 def window_identity(tree, workspace):
@@ -253,17 +336,141 @@ def window_identity(tree, workspace):
             entry.get("window_properties", {}).get("class") != SCRATCH_CLASS]
 
 
+def browser_kind(node):
+    props = node.get("window_properties") or {}
+    browser = (props.get("class") or "").lower()
+    if (node.get("window") is not None and browser in BROWSERS and
+            (props.get("window_role") or "browser").lower() == "browser"):
+        return browser
+    return None
+
+
+def browser_windows(tree):
+    for workspace in walk(tree):
+        if workspace.get("type") != "workspace":
+            continue
+        for node in walk(workspace):
+            if browser := browser_kind(node):
+                yield workspace["name"], str(node["window"]), browser
+
+
+def missing_browser_page(workspace, window_id, browser):
+    return dict(browser=browser, workspace=workspace, window_id=window_id, url=None,
+                capture_status="missing", capture_reason="window-not-captured")
+
+
+def capture_browser_pages(tree, *, allow_live=True):
+    if not any(browser_kind(node) for node in walk(tree)):
+        return []
+    override = os.environ.get("I3_RESURRECT_ZEN_HELPER")
+    helper = Path(override) if override and Path(override).is_file() else source_path("zen-url-state.py")
+    environment = None if allow_live else dict(os.environ, ZEN_LIVE_URL_CAPTURE="0")
+    try:
+        result = subprocess.run([os.environ.get("I3_SYSTEM_PYTHON", "/usr/bin/python3"), str(helper)],
+                                input=json.dumps(tree), text=True, stdout=subprocess.PIPE, check=True, env=environment)
+        rows = json.loads(result.stdout)
+        require(isinstance(rows, list) and all(
+            isinstance(row, dict) and isinstance(row.get("workspace"), str) and
+            isinstance(row.get("window_id"), str) and row.get("browser", "zen") in BROWSERS and
+            (row.get("url") is None or isinstance(row["url"], str)) for row in rows
+        ), "invalid browser page capture")
+        return rows
+    except InterruptedError:
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError):
+        print("Could not read browser page capture.", file=sys.stderr)
+        return []
+
+
+def write_browser_pages(meta, shared=None):
+    tree = read_json(meta / "tree.json")
+    rows = read_json(shared) if shared else capture_browser_pages(tree)
+    by_window = {(row["workspace"], row["window_id"], row.get("browser", "zen")): row for row in rows}
+    captured = []
+    for workspace, window_id, browser in browser_windows(tree):
+        captured.append(by_window.get((workspace, window_id, browser)) or
+                        missing_browser_page(workspace, window_id, browser))
+    atomic_json(meta / "zen-pages.json", captured)
+
+
+def saved_browser_pages(state, meta, *, children=None):
+    pages = {browser: [] for browser in BROWSERS}
+    for group, directory in browser_scopes(state, meta, children):
+        path = directory / "zen-pages.json"
+        rows = read_json(path) if path.is_file() else []
+        by_window = {(row["workspace"], row["window_id"], row.get("browser", "zen")): row for row in rows}
+        tree = directory / "tree.json"
+        if tree.is_file():
+            try:
+                windows = list(browser_windows(read_json(tree)))
+            except InterruptedError:
+                raise
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                windows = []
+            for workspace, window_id, browser in windows:
+                key = (workspace, window_id, browser)
+                if key not in by_window:
+                    by_window[key] = missing_browser_page(*key)
+        for (_, _, browser), row in by_window.items():
+            pages[browser].append(dict(row, group=group))
+    return pages
+
+
+def browser_page_warning(pages):
+    incomplete = []
+    for browser, rows in pages.items():
+        saved = sum(bool(row.get("url")) for row in rows)
+        skipped = sum(row.get("launch_skipped", False) for row in rows)
+        if saved < len(rows):
+            incomplete.append(f"{browser.title()} {saved}/{len(rows)} saved")
+        if skipped:
+            incomplete.append(f"{browser.title()} {skipped} URL(s) could not be matched to launch commands")
+    return f"Browser pages incomplete ({', '.join(incomplete)})." if incomplete else ""
+
+
+def browser_launch_argv(command, url, browser):
+    page_flags = ("--new-window", "-new-window", "--new-tab", "-new-tab")
+    zen_boolean_flags = ("headless", "kiosk", "new-instance", "no-remote", "offline", "safe-mode")
+    url_scheme = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+    first_arg = 1
+    if Path(command[0]).name == "flatpak" and "app.zen_browser.zen" in command:
+        first_arg = command.index("app.zen_browser.zen") + 1
+    launch = command[:first_arg]
+    args = command[first_arg:]
+    end_options = args.index("--") if "--" in args else len(args)
+    index = 0
+    may_be_option_value = False
+    while index < end_options:
+        arg = args[index]
+        index += 1
+        flag, equals, _ = arg.partition("=")
+        if flag in page_flags:
+            if not equals and index < end_options and not args[index].startswith("-"):
+                index += 1
+            may_be_option_value = False
+            continue
+        if may_be_option_value or not url_scheme.match(arg):
+            launch.append(arg)
+        # Zen also accepts option values as separate arguments.
+        may_be_option_value = (browser == "zen" and flag.startswith("-") and not equals and
+                               flag.lstrip("-") not in zen_boolean_flags)
+    if url:
+        launch.extend(("--new-window", url))
+    launch.extend(arg for arg in args[end_options:] if not url_scheme.match(arg))
+    return launch
+
+
 def browser_commands(state, meta, workspace):
     path = state / f"workspace_{file_id(workspace)}_programs.json"
     programs = read_json(path)
     node = workspace_node(read_json(meta / "tree.json"), workspace)
     require(node is not None, f"missing captured workspace: {workspace}")
-    pages = {entry["window_id"]: entry for entry in read_json(meta / "zen-pages.json")
-             if entry["workspace"] == workspace}
-    for browser in ("zen", "helium"):
-        windows = [entry for entry in walk(node) if entry.get("window") is not None and
-                   entry.get("window_properties", {}).get("class", "").lower() == browser and
-                   (entry.get("window_properties", {}).get("window_role") or "browser").lower() == "browser"]
+    pages_path = meta / "zen-pages.json"
+    rows = read_json(pages_path)
+    pages = {entry["window_id"]: entry for entry in rows if entry["workspace"] == workspace}
+    pages_changed = False
+    for browser in BROWSERS:
+        window_pages = [pages.get(str(entry["window"])) for entry in walk(node) if browser_kind(entry) == browser]
         slots = []
         for entry in programs:
             command = entry["command"]
@@ -277,16 +484,22 @@ def browser_commands(state, meta, workspace):
                 matches = bool(names) and "helium" in names[0].lower()
             if matches:
                 slots.append(entry)
-        if len(windows) != len(slots):
+        if len(window_pages) != len(slots):
             print(f"Browser pairing skipped on {workspace}: {browser} counts differ", file=sys.stderr)
+            for page in window_pages:
+                if page and page.get("url") and not page.get("launch_skipped"):
+                    page["launch_skipped"] = True
+                    pages_changed = True
             continue
-        for window, entry in zip(windows, slots):
-            page = pages.get(str(window["window"]))
-            if not page or not page.get("url"):
+        for page, entry in zip(window_pages, slots):
+            if page is None:
                 continue
-            entry["command"] = [arg for arg in entry["command"] if arg != "--new-window" and
-                                not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", arg)] + ["--new-window", page["url"]]
+            entry["command"] = browser_launch_argv(entry["command"], page.get("url"), browser)
+            if page.pop("launch_skipped", False):
+                pages_changed = True
     path.write_text(json.dumps(programs, indent=2) + "\n")
+    if pages_changed:
+        atomic_json(pages_path, rows)
 
 
 def expected_windows(state, workspace):
@@ -598,6 +811,7 @@ def launch_plan(layout, programs, operation, group, slot):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("validate", "resolve", "publish", "stable", "browsers", "ready",
+                                           "capture-browser-pages", "browser-warning",
                                            "occupied", "prepare-restore", "sessions", "capture-group", "clean-save", "normalize-group"))
     parser.add_argument("state", type=Path)
     parser.add_argument("meta", type=Path)
@@ -612,13 +826,19 @@ def main():
         elif args.action == "validate":
             validate(args.state, args.meta)
         elif args.action == "publish":
-            publish(args.state, args.meta, args.value)
+            if warning := publish(args.state, args.meta, args.value):
+                print(warning)
         elif args.action == "stable":
             require(window_identity(read_json(args.meta / "tree.json"), args.value) ==
                     window_identity(json.load(sys.stdin), args.value),
                     f"windows changed during save: {args.value}; retry save")
         elif args.action == "browsers":
             browser_commands(args.state, args.meta, args.value)
+        elif args.action == "capture-browser-pages":
+            write_browser_pages(args.meta, args.value)
+        elif args.action == "browser-warning":
+            if warning := browser_page_warning(saved_browser_pages(args.state, args.meta)):
+                print(warning)
         elif args.action == "occupied":
             print(json.dumps(occupied_workspaces(args.state, args.meta)))
         elif args.action == "prepare-restore":

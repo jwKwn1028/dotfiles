@@ -177,8 +177,15 @@ if ! RESTORE_PLAN="$(i3-msg -t get_tree | resurrect_state prepare-restore \
 fi
 MERGE_WORKSPACES="$(jq '[.[] | select(.merging) | .workspace]' <<< "$RESTORE_PLAN")"
 UNLAID_WORKSPACES="$(jq '[.[] | select(.layout == false) | .workspace]' <<< "$RESTORE_PLAN")"
+browser_warning=""
+if [ "$CHECK" = 0 ] || [ "${I3_RESURRECT_QUIET:-0}" != 1 ]; then
+    browser_warning="$(resurrect_state browser-warning "$STATE_DIR" "$META_DIR")"
+fi
 if [ "$CHECK" = 1 ]; then
     printf 'Destination group %s: %s\n' "$DESTINATION_GROUP" "$RESTORE_PLAN"
+    if [ -n "$browser_warning" ]; then
+        printf '%s\n' "$browser_warning"
+    fi
     exit 0
 fi
 # The session coordinator handles all-groups restores.
@@ -304,10 +311,14 @@ reattach="$(resurrect_state sessions "$STATE_DIR" "$META_DIR" "$completed")"
 if [ -n "$reattach" ]; then
     summary="$summary"$'\n'"$reattach"
 fi
+if [ -n "$browser_warning" ]; then
+    summary="$summary"$'\n'"$browser_warning"
+fi
 report="$(mktemp "$PROFILE_META_DIR/.restore-report.XXXXXXXX")"
 jq -n --arg snapshot "$STATE_DIR" --argjson workspaces "$results" --arg sessions "$reattach" \
-    --argjson mapping "$RESTORE_PLAN" \
-    '{snapshot: $snapshot, mapping: $mapping, workspaces: $workspaces, sessions: $sessions}' > "$report"
+    --argjson mapping "$RESTORE_PLAN" --arg browser_warning "$browser_warning" \
+    '{snapshot: $snapshot, mapping: $mapping, workspaces: $workspaces, sessions: $sessions}
+     + (if $browser_warning == "" then {} else {browser_warning: $browser_warning} end)' > "$report"
 mv -- "$report" "$PROFILE_META_DIR/last-restore.json"
 notify "$summary"
 exit "$failed"

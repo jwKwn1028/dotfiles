@@ -1,8 +1,7 @@
 #!/usr/bin/python3
-"""Recover selected browser URLs from session files or the address bar.
+"""Read active browser URLs from session files or the address bar."""
 
-Clipboard capture restores clipboard contents and clears held modifiers."""
-
+from collections import Counter
 import json
 import os
 import pathlib
@@ -12,6 +11,7 @@ import struct
 import subprocess
 import sys
 import time
+import uuid
 
 try:
     import lz4.block
@@ -91,7 +91,7 @@ def firefox_session_files():
                 path = profile / relpath
                 if path.is_file():
                     try:
-                        found.append((path.stat().st_mtime, path))
+                        found.append((path.stat().st_mtime_ns, path))
                     except OSError:
                         pass
     found.sort(key=lambda item: item[0], reverse=True)
@@ -120,7 +120,7 @@ def zen_session_files():
             path = profile / "zen-sessions.jsonlz4"
             if path.is_file():
                 try:
-                    found.append((path.stat().st_mtime, path))
+                    found.append((path.stat().st_mtime_ns, path))
                 except OSError:
                     pass
     found.sort(key=lambda item: item[0], reverse=True)
@@ -292,19 +292,42 @@ def pages_from_zen_session(path):
     return pages
 
 
+def session_pages_and_mtime(path, reader):
+    def stamp():
+        try:
+            info = path.stat()
+        except OSError:
+            return None
+        return info.st_mtime_ns, info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns
+
+    previous = stamp()
+    pages = reader(path)
+    return pages, previous[0] if previous is not None and previous == stamp() else None
+
+
 def active_pages():
     pages = []
     loaded_firefox_profiles = set()
-
-    for path in zen_session_files():
-        pages.extend(pages_from_zen_session(path))
+    selected_titles = {}
 
     for path in firefox_session_files():
         profile = profile_for_session_file(path)
         if profile in loaded_firefox_profiles:
             continue
         loaded_firefox_profiles.add(profile)
-        pages.extend(pages_from_firefox_session(path))
+        selected, mtime = session_pages_and_mtime(path, pages_from_firefox_session)
+        pages.extend(selected)
+        if mtime is not None and path.name != "previous.jsonlz4":
+            for page in selected:
+                selected_titles[page["profile"], page["title_key"]] = mtime
+
+    for path in zen_session_files():
+        cached, mtime = session_pages_and_mtime(path, pages_from_zen_session)
+        for page in cached:
+            selected_mtime = selected_titles.get((page["profile"], page["title_key"]))
+            # Prefer newer selected tabs over cached tabs with the same title.
+            if mtime is None or selected_mtime is None or selected_mtime <= mtime:
+                pages.append(page)
 
     for path in helium_session_files():
         pages.extend(pages_from_chromium_session(path))
@@ -334,44 +357,36 @@ def walk_i3(node, workspace=None):
         yield from walk_i3(child, workspace)
 
 
-def match_pages(windows, pages):
-    by_title = {}
-    for index, page in enumerate(pages):
-        by_title.setdefault(page["title_key"], []).append((index, page))
+def match_pages(windows, pages, live_matches=()):
+    def key(row):
+        return row.get("browser", "zen"), row["title_key"]
 
-    used = set()
+    live = {row["window_id"]: row for row in live_matches if is_reopenable_url(row.get("url"))}
+    window_counts = Counter(key(window) for window in windows)
+    by_title = {}
+    for page in pages:
+        if page["title_key"] and is_reopenable_url(page.get("url")):
+            by_title.setdefault(key(page), {}).setdefault(page["url"], page)
+
     matches = []
     for window in windows:
-        key = window["title_key"]
-
-        window_browser = window.get("browser", "zen")
-        selected = None
-        candidates = [
-            (i, p)
-            for i, p in by_title.get(key, [])
-            if i not in used and p.get("browser", "zen") == window_browser
-        ]
-        if candidates:
-            selected = candidates[0]
-
-        if selected is None:
-            continue
-
-        page_index, page = selected
-        used.add(page_index)
-        matches.append(
-            {
-                "workspace": window["workspace"],
-                "window_id": window["window_id"],
-                "title": window["title"],
-                "page_title": page["title"],
-                "url": page["url"],
-                "profile": page["profile"],
-                "session_file": page["session_file"],
-                "session_window_index": page["session_window_index"],
-                "browser": window_browser,
-            }
-        )
+        match = dict(window, url=None)
+        window_key = key(window)
+        candidates = by_title.get(window_key, {})
+        if window["window_id"] in live:
+            match.update(live[window["window_id"]], capture_status="captured", capture_reason="live-address-bar")
+        elif window_counts[window_key] > 1:
+            match.update(capture_status="ambiguous", capture_reason="duplicate-window-title")
+        elif len(candidates) > 1:
+            match.update(capture_status="ambiguous", capture_reason="conflicting-session-urls")
+        elif candidates:
+            page = next(iter(candidates.values()))
+            match.update(page_title=page["title"], url=page["url"], profile=page["profile"],
+                         session_file=page["session_file"], session_window_index=page["session_window_index"],
+                         capture_status="captured", capture_reason="session-file")
+        else:
+            match.update(capture_status="missing", capture_reason="no-matching-session-page")
+        matches.append(match)
     return matches
 
 
@@ -394,7 +409,7 @@ def run_command(args, input_text=None, timeout=1.5, *, stdout=subprocess.PIPE):
         return None
     if completed.returncode != 0:
         return None
-    return completed.stdout
+    return completed.stdout or ""
 
 
 def clipboard_text():
@@ -404,16 +419,42 @@ def clipboard_text():
     )
 
 
+def clipboard_unowned(*, clear=False):
+    action = "--clear-clipboard" if clear else "--clipboard-unowned"
+    return run_command([sys.executable, "-B", __file__, action], timeout=2.0,
+                       stdout=subprocess.DEVNULL) is not None
+
+
+def probe_clipboard_unowned(*, clear=False):
+    try:
+        from Xlib import X, display, error
+    except ImportError:
+        return False
+    try:
+        connection = display.Display()
+        try:
+            selection = connection.intern_atom("CLIPBOARD", only_if_exists=True)
+            if selection == X.NONE:
+                return True
+            if clear:
+                connection.create_resource_object("window", X.NONE).set_selection_owner(selection, X.CurrentTime)
+            return connection.get_selection_owner(selection) == X.NONE
+        finally:
+            connection.close()
+    except (OSError, error.DisplayError, error.ConnectionClosedError, error.XError):
+        return False
+
+
 def restore_clipboard(text):
     if text is None:
-        return
+        return clipboard_unowned(clear=True)
     # The clipboard owner keeps stdout open.
-    run_command(
+    return run_command(
         ["xclip", "-selection", "clipboard", "-in"],
         input_text=text,
         timeout=2.0,
         stdout=subprocess.DEVNULL,
-    )
+    ) is not None
 
 
 def xdotool(*args, timeout=1.5):
@@ -424,25 +465,31 @@ def window_active(window_id):
     return (xdotool("getactivewindow") or "").strip() == str(window_id)
 
 
-def live_url_for_window(window_id):
+def live_url_for_window(window_id, write_marker):
     if not window_id:
         return None
 
     if xdotool("windowactivate", "--sync", str(window_id), timeout=2.0) is None:
         return None
     time.sleep(0.08)
-    for key in ("ctrl+l", "ctrl+c"):
+
+    marker = f"i3-resurrect-{uuid.uuid4().hex}"
+    if not window_active(window_id) or not write_marker(marker) or clipboard_text() != marker:
+        return None
+    if not window_active(window_id) or xdotool("key", "--clearmodifiers", "ctrl+l") is None:
+        return None
+    try:
+        time.sleep(0.08)
+        if not window_active(window_id) or xdotool("key", "--clearmodifiers", "ctrl+c") is None:
+            return None
+        time.sleep(0.08)
         if not window_active(window_id):
             return None
-        xdotool("key", "--clearmodifiers", key)
-        time.sleep(0.08)
-    url = (clipboard_text() or "").strip()
-    if window_active(window_id):
-        xdotool("key", "--clearmodifiers", "Escape")
-
-    if is_reopenable_url(url):
-        return url
-    return None
+        url = (clipboard_text() or "").strip()
+        return url if url != marker and is_reopenable_url(url) and window_active(window_id) else None
+    finally:
+        if window_active(window_id):
+            xdotool("key", "--clearmodifiers", "Escape")
 
 
 def live_page_state(windows):
@@ -455,11 +502,19 @@ def live_page_state(windows):
 
     active_window = (xdotool("getactivewindow") or "").strip()
     saved_clipboard = clipboard_text()
+    if not active_window or (saved_clipboard is None and not clipboard_unowned()):
+        return []
     matches = []
+    clipboard_touched = False
+
+    def write_marker(marker):
+        nonlocal clipboard_touched
+        clipboard_touched = True
+        return restore_clipboard(marker)
 
     try:
         for window in windows:
-            url = live_url_for_window(window.get("window_id"))
+            url = live_url_for_window(window.get("window_id"), write_marker)
             if not url:
                 continue
             matches.append(
@@ -476,11 +531,10 @@ def live_page_state(windows):
                 }
             )
     finally:
-        restore_clipboard(saved_clipboard)
-        if active_window:
-            xdotool("windowactivate", "--sync", active_window, timeout=2.0)
+        restored = not clipboard_touched or restore_clipboard(saved_clipboard)
+        xdotool("windowactivate", "--sync", active_window, timeout=2.0)
 
-    return matches
+    return matches if restored else []
 
 
 def main():
@@ -495,12 +549,11 @@ def main():
         print("[]")
         return
     live_matches = live_page_state(windows)
-    pages = active_pages()
-    by_id = {match["window_id"]: match for match in match_pages(windows, pages)}
-    by_id.update({match["window_id"]: match for match in live_matches})
-    matches = [by_id.get(window["window_id"], dict(window, url=None)) for window in windows]
+    matches = match_pages(windows, active_pages(), live_matches)
     print(json.dumps(matches, ensure_ascii=False))
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] in (["--clipboard-unowned"], ["--clear-clipboard"]):
+        sys.exit(0 if probe_clipboard_unowned(clear=sys.argv[1] == "--clear-clipboard") else 1)
     main()

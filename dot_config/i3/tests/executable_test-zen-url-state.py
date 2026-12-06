@@ -235,6 +235,48 @@ class SessionDiscoveryTests(unittest.TestCase):
         (prof / "sessionstore-backups/recovery.jsonlz4").write_bytes(mozlz4(payload))
         self.assertEqual([p["url"] for p in ZEN.active_pages()], ["https://a.test"])
 
+    def test_selected_tab_takes_precedence_over_flat_tabs_in_its_profile(self) -> None:
+        prof = self.profile("p1", [])
+        selected = {"entries": [entry("https://selected.test", "Docs")]}
+        background = {"entries": [entry("https://background.test", "Docs")]}
+        fallback = {"entries": [entry("https://fallback.test", "Cache only")]}
+        selected_file = prof / "sessionstore.jsonlz4"
+        cached_file = prof / "zen-sessions.jsonlz4"
+        selected_file.write_bytes(mozlz4({"windows": [
+            {"selected": 1, "tabs": [selected, background]},
+        ]}))
+        cached_file.write_bytes(mozlz4({"tabs": [selected, background, fallback]}))
+        os.utime(selected_file, (2000, 2000))
+        os.utime(cached_file, (1000, 1000))
+        window = MatchPagesTests.window(1, "Docs")
+        match, cached = ZEN.match_pages([window, MatchPagesTests.window(2, "Cache only")], ZEN.active_pages())
+        self.assertEqual(match["url"], "https://selected.test")
+        self.assertEqual(Path(match["session_file"]).name, "sessionstore.jsonlz4")
+        self.assertEqual(cached["url"], "https://fallback.test")
+
+        other = self.profile("p2", [])
+        (other / "zen-sessions.jsonlz4").write_bytes(mozlz4({"tabs": [background]}))
+        match, = ZEN.match_pages([window], ZEN.active_pages())
+        self.assertIsNone(match["url"])
+        self.assertEqual(match["capture_reason"], "conflicting-session-urls")
+
+    def test_history_or_uncertain_freshness_does_not_hide_a_conflicting_flat_tab(self) -> None:
+        prof = self.profile("p1", [])
+        cached_file = prof / "zen-sessions.jsonlz4"
+        cached_file.write_bytes(mozlz4({"tabs": [{"entries": [entry("https://cached.test", "Docs")]}]}))
+        os.utime(cached_file, (2000, 2000))
+        for name, mtime in (("previous.jsonlz4", 3000), ("recovery.jsonlz4", 1000), ("recovery.jsonlz4", 2000)):
+            with self.subTest(name=name, mtime=mtime):
+                selected_file = prof / "sessionstore-backups" / name
+                selected_file.write_bytes(mozlz4({"windows": [
+                    {"selected": 1, "tabs": [{"entries": [entry("https://selected.test", "Docs")]}]},
+                ]}))
+                os.utime(selected_file, (mtime, mtime))
+                match, = ZEN.match_pages([MatchPagesTests.window(1, "Docs")], ZEN.active_pages())
+                self.assertIsNone(match["url"])
+                self.assertEqual(match["capture_reason"], "conflicting-session-urls")
+                selected_file.unlink()
+
 
 class WalkTreeTests(unittest.TestCase):
     @staticmethod
@@ -298,36 +340,50 @@ class MatchPagesTests(unittest.TestCase):
         self.assertEqual([m["url"] for m in matches], ["https://d.test"])
         self.assertEqual(matches[0]["window_id"], "1")
 
-    def test_an_unmatched_window_is_dropped(self) -> None:
-        self.assertEqual(
-            ZEN.match_pages([self.window(1, "Nothing")], [self.page("https://d.test", "Docs")]),
-            [])
+    def test_an_unmatched_window_keeps_its_slot(self) -> None:
+        matches = ZEN.match_pages([self.window(1, "Nothing")], [self.page("https://d.test", "Docs")])
+        self.assertEqual([(match["window_id"], match["url"]) for match in matches], [("1", None)])
+        self.assertEqual((matches[0]["capture_status"], matches[0]["capture_reason"]),
+                         ("missing", "no-matching-session-page"))
 
-    def test_a_page_is_never_given_to_two_windows(self) -> None:
+    def test_a_single_candidate_does_not_identify_either_same_title_window(self) -> None:
         matches = ZEN.match_pages(
-            [self.window(1, "Docs"), self.window(2, "Docs")],
+            [self.window(1, "Docs", workspace="4"), self.window(2, "Docs", workspace="16")],
             [self.page("https://d.test", "Docs")])
-        self.assertEqual([m["window_id"] for m in matches], ["1"])
+        self.assertEqual([(match["window_id"], match["url"]) for match in matches],
+                         [("1", None), ("2", None)])
+        self.assertEqual({(match["capture_status"], match["capture_reason"]) for match in matches},
+                         {("ambiguous", "duplicate-window-title")})
 
-    def test_same_titled_windows_take_pages_in_order(self) -> None:
+    def test_two_candidates_do_not_identify_either_same_title_window(self) -> None:
         matches = ZEN.match_pages(
-            [self.window(1, "Docs"), self.window(2, "Docs")],
+            [self.window(1, "Docs", workspace="4"), self.window(2, "Docs", workspace="16")],
             [self.page("https://a.test", "Docs"), self.page("https://b.test", "Docs")])
-        self.assertEqual([(m["window_id"], m["url"]) for m in matches],
-                         [("1", "https://a.test"), ("2", "https://b.test")])
+        self.assertEqual([(match["window_id"], match["url"]) for match in matches],
+                         [("1", None), ("2", None)])
 
-    def test_three_same_titled_windows_do_not_skip_the_middle_page(self) -> None:
+    def test_one_window_with_two_distinct_candidate_urls_is_unresolved(self) -> None:
         matches = ZEN.match_pages(
-            [self.window(n, "Docs") for n in (1, 2, 3)],
-            [self.page(f"https://{n}.test", "Docs") for n in (1, 2, 3)])
-        self.assertEqual([m["url"] for m in matches],
-                         [f"https://{n}.test" for n in (1, 2, 3)])
+            [self.window(1, "Docs")],
+            [self.page("https://a.test", "Docs"), self.page("https://b.test", "Docs")])
+        self.assertEqual([match["url"] for match in matches], [None])
+        self.assertEqual((matches[0]["capture_status"], matches[0]["capture_reason"]),
+                         ("ambiguous", "conflicting-session-urls"))
+
+    def test_multiple_records_for_one_distinct_url_can_identify_a_unique_window(self) -> None:
+        page = self.page("https://docs.test", "Docs")
+        matches = ZEN.match_pages(
+            [self.window(1, "Docs")],
+            [page, dict(page, session_file="/p/backup", session_window_index=3)])
+        self.assertEqual([(match["window_id"], match["url"]) for match in matches],
+                         [("1", "https://docs.test")])
+        self.assertEqual((matches[0]["capture_status"], matches[0]["capture_reason"]),
+                         ("captured", "session-file"))
 
     def test_a_page_of_another_browser_is_not_used(self) -> None:
-        self.assertEqual(
-            ZEN.match_pages([self.window(1, "Mail", browser="helium")],
-                            [self.page("https://m.test", "Mail", browser="zen")]),
-            [])
+        matches = ZEN.match_pages([self.window(1, "Mail", browser="helium")],
+                                  [self.page("https://m.test", "Mail", browser="zen")])
+        self.assertEqual([match["url"] for match in matches], [None])
 
     def test_each_browser_matches_its_own_page(self) -> None:
         matches = ZEN.match_pages(
@@ -379,23 +435,152 @@ class LiveCaptureGateTests(unittest.TestCase):
         ZEN.command_available = lambda name: False
         self.assertEqual(ZEN.live_page_state([{"window_id": "1"}]), [])
 
+    def test_an_unreadable_clipboard_skips_capture_before_it_can_be_replaced(self) -> None:
+        os.environ["ZEN_LIVE_URL_CAPTURE"] = "1"
+        os.environ["DISPLAY"] = ":mock"
+        with (
+            patch.object(ZEN, "clipboard_text", return_value=None),
+            patch.object(ZEN, "clipboard_unowned", return_value=False),
+            patch.object(ZEN, "xdotool", return_value="7") as xdotool,
+            patch.object(ZEN, "live_url_for_window") as capture,
+            patch.object(ZEN, "restore_clipboard") as restore,
+        ):
+            self.assertEqual(ZEN.live_page_state([{"window_id": "1"}]), [])
+        capture.assert_not_called()
+        restore.assert_not_called()
+        self.assertTrue(all(call.args[0] == "getactivewindow" for call in xdotool.call_args_list))
 
-class LiveKeyTests(unittest.TestCase):
-    def capture(self, activated=True, active=()):
-        keys, answers = [], iter(active)
+    @staticmethod
+    def capture_with_marker(_window_id, write_marker):
+        return "https://docs.test" if write_marker("capture marker") else None
 
-        def xdotool(*args, timeout=1.5):
-            if args[0] == "windowactivate":
-                return "" if activated else None
-            if args[0] == "getactivewindow":
-                return next(answers, "7") + "\n"
-            keys.append(args[-1])
+    def test_an_unowned_clipboard_is_cleared_after_capture(self) -> None:
+        os.environ["ZEN_LIVE_URL_CAPTURE"] = "1"
+        os.environ["DISPLAY"] = ":mock"
+        windows = [MatchPagesTests.window(1, "Docs")]
+        with (
+            patch.object(ZEN, "clipboard_text", return_value=None),
+            patch.object(ZEN, "xdotool", return_value="7"),
+            patch.object(ZEN, "live_url_for_window", side_effect=self.capture_with_marker),
+            patch.object(ZEN.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run,
+        ):
+            self.assertEqual([item["url"] for item in ZEN.live_page_state(windows)], ["https://docs.test"])
+        self.assertEqual([call.args[0][-1] for call in run.call_args_list],
+                         ["--clipboard-unowned", "-in", "--clear-clipboard"])
+        self.assertTrue(all(call.kwargs["timeout"] == 2.0 for call in run.call_args_list))
+        self.assertTrue(all(call.kwargs["stdout"] == subprocess.DEVNULL for call in run.call_args_list))
+
+    def test_clipboard_probe_checks_owner_and_clears_to_x_none(self) -> None:
+        with patch("Xlib.display.Display") as display:
+            connection = display.return_value
+            connection.intern_atom.return_value = 20
+            connection.get_selection_owner.side_effect = [42, 0]
+            self.assertFalse(ZEN.probe_clipboard_unowned())
+            connection.create_resource_object.assert_not_called()
+            self.assertTrue(ZEN.probe_clipboard_unowned(clear=True))
+        connection.create_resource_object.assert_called_once_with("window", 0)
+        connection.create_resource_object.return_value.set_selection_owner.assert_called_once_with(20, 0)
+
+    def test_ownership_query_timeout_leaves_clipboard_and_focus_alone(self) -> None:
+        os.environ["ZEN_LIVE_URL_CAPTURE"] = "1"
+        os.environ["DISPLAY"] = ":mock"
+        with (
+            patch.object(ZEN, "clipboard_text", return_value=None),
+            patch.object(ZEN, "xdotool", return_value="7") as xdotool,
+            patch.object(ZEN, "live_url_for_window") as capture,
+            patch.object(ZEN.subprocess, "run", side_effect=subprocess.TimeoutExpired([], 2)),
+        ):
+            self.assertEqual(ZEN.live_page_state([MatchPagesTests.window(1, "Docs")]), [])
+        capture.assert_not_called()
+        xdotool.assert_called_once_with("getactivewindow")
+
+    def test_clipboard_clear_timeout_discards_capture_and_restores_focus(self) -> None:
+        os.environ["ZEN_LIVE_URL_CAPTURE"] = "1"
+        os.environ["DISPLAY"] = ":mock"
+        with (
+            patch.object(ZEN, "clipboard_text", return_value=None),
+            patch.object(ZEN, "xdotool", return_value="7") as xdotool,
+            patch.object(ZEN, "live_url_for_window", side_effect=self.capture_with_marker),
+            patch.object(ZEN.subprocess, "run", side_effect=[
+                subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 0),
+                subprocess.TimeoutExpired([], 2),
+            ]),
+        ):
+            self.assertEqual(ZEN.live_page_state([MatchPagesTests.window(1, "Docs")]), [])
+        self.assertEqual(xdotool.call_args.args, ("windowactivate", "--sync", "7"))
+
+    def test_failed_activation_leaves_new_clipboard_copy_alone(self) -> None:
+        os.environ["ZEN_LIVE_URL_CAPTURE"] = "1"
+        os.environ["DISPLAY"] = ":mock"
+        clipboard = None
+
+        def xdotool(action, *args, **options):
+            nonlocal clipboard
+            if action == "getactivewindow":
+                return "7"
+            if action == "windowactivate" and args[-1] == "1":
+                clipboard = "new copy"
+                return None
             return ""
 
-        for name, value in (("xdotool", xdotool), ("clipboard_text", lambda: "https://live.test")):
-            self.addCleanup(setattr, ZEN, name, getattr(ZEN, name))
-            setattr(ZEN, name, value)
-        return ZEN.live_url_for_window("7"), keys
+        with (
+            patch.object(ZEN, "clipboard_text", side_effect=lambda: clipboard),
+            patch.object(ZEN, "clipboard_unowned", return_value=True),
+            patch.object(ZEN, "xdotool", side_effect=xdotool) as focus,
+            patch.object(ZEN, "restore_clipboard") as restore,
+        ):
+            self.assertEqual(ZEN.live_page_state([MatchPagesTests.window(1, "Docs")]), [])
+        restore.assert_not_called()
+        self.assertEqual(clipboard, "new copy")
+        self.assertEqual(focus.call_args.args, ("windowactivate", "--sync", "7"))
+
+    def test_empty_clipboard_text_is_restored_after_capture(self) -> None:
+        os.environ["ZEN_LIVE_URL_CAPTURE"] = "1"
+        os.environ["DISPLAY"] = ":mock"
+        windows = [MatchPagesTests.window(1, "Docs")]
+        with (
+            patch.object(ZEN, "clipboard_text", return_value=""),
+            patch.object(ZEN, "xdotool", return_value="7"),
+            patch.object(ZEN, "live_url_for_window", side_effect=self.capture_with_marker),
+            patch.object(ZEN, "restore_clipboard") as restore,
+        ):
+            self.assertEqual([item["url"] for item in ZEN.live_page_state(windows)], ["https://docs.test"])
+        self.assertEqual([call.args for call in restore.call_args_list], [("capture marker",), ("",)])
+
+
+class LiveKeyTests(unittest.TestCase):
+    def capture(self, activated=True, lose_focus_after=None, copied="https://live.test",
+                failed_key=None, clipboard_writable=True):
+        keys = []
+        active = "7"
+        clipboard = "https://previous.test"
+
+        def xdotool(*args, timeout=1.5):
+            nonlocal active, clipboard
+            if args[0] == "windowactivate":
+                if lose_focus_after == "windowactivate":
+                    active = "9"
+                return "" if activated else None
+            if args[0] == "getactivewindow":
+                return active + "\n"
+            key = args[-1]
+            keys.append(key)
+            if key == failed_key:
+                return None
+            if key == "ctrl+c" and copied is not None:
+                clipboard = copied
+            if key == lose_focus_after:
+                active = "9"
+            return ""
+
+        def set_clipboard(text):
+            nonlocal clipboard
+            if clipboard_writable:
+                clipboard = text
+            return True
+
+        with patch.multiple(ZEN, xdotool=xdotool, clipboard_text=lambda: clipboard), patch.object(ZEN.time, "sleep"):
+            return ZEN.live_url_for_window("7", set_clipboard), keys
 
     def test_a_confirmed_window_gets_every_key(self) -> None:
         self.assertEqual(self.capture(), ("https://live.test", ["ctrl+l", "ctrl+c", "Escape"]))
@@ -404,10 +589,26 @@ class LiveKeyTests(unittest.TestCase):
         self.assertEqual(self.capture(activated=False), (None, []))
 
     def test_focus_lost_mid_capture_stops_the_keys(self) -> None:
-        self.assertEqual(self.capture(active=("9",)), (None, []))
-        self.assertEqual(self.capture(active=("7", "9")), (None, ["ctrl+l"]))
-        self.assertEqual(self.capture(active=("7", "7", "9")), ("https://live.test", ["ctrl+l", "ctrl+c"]))
+        self.assertEqual(self.capture(lose_focus_after="windowactivate"), (None, []))
+        self.assertEqual(self.capture(lose_focus_after="ctrl+l"), (None, ["ctrl+l"]))
+        self.assertEqual(self.capture(lose_focus_after="ctrl+c"), (None, ["ctrl+l", "ctrl+c"]))
 
+    def test_unverified_clipboard_marker_prevents_using_an_existing_url(self) -> None:
+        self.assertEqual(self.capture(clipboard_writable=False), (None, []))
+
+    def test_a_copy_that_leaves_the_marker_is_not_a_capture(self) -> None:
+        url, keys = self.capture(copied=None)
+        self.assertIsNone(url)
+        self.assertIn("ctrl+c", keys)
+
+    def test_copying_the_same_url_as_the_previous_clipboard_can_succeed(self) -> None:
+        self.assertEqual(self.capture(copied="https://previous.test"),
+                         ("https://previous.test", ["ctrl+l", "ctrl+c", "Escape"]))
+
+    def test_a_failed_copy_command_is_not_a_capture(self) -> None:
+        url, keys = self.capture(failed_key="ctrl+c")
+        self.assertIsNone(url)
+        self.assertIn("ctrl+c", keys)
 
     def test_clipboard_restore_does_not_pipe_the_background_process_output(self):
         with patch.object(ZEN.subprocess, "run") as run:
@@ -433,6 +634,13 @@ class MainTests(unittest.TestCase):
             {"window": i, "window_properties": {"class": "zen", "title": title}}
             for i, title in enumerate(titles, 1)]})
 
+    @staticmethod
+    def tree_with_shared_title():
+        return json.dumps({"type": "root", "nodes": [
+            {"type": "workspace", "name": workspace,
+             "nodes": [WalkTreeTests.con(window, "Zen", "Docs - Zen")]}
+            for workspace, window in (("4", 1), ("16", 2))]})
+
     def test_partial_live_capture_keeps_original_window_order(self):
         self.mock_capture(
             [{"window_id": "2", "workspace": "1", "url": "https://live.test"}],
@@ -447,14 +655,33 @@ class MainTests(unittest.TestCase):
         self.assertEqual([(item["window_id"], item["url"]) for item in result],
                          [("1", None), ("2", "https://known.test")])
 
-    def test_live_same_title_window_does_not_donate_its_stale_page(self):
+    def test_ambiguous_titles_across_groups_keep_both_workspace_slots(self):
+        first = MatchPagesTests.page("https://one.test", "Docs")
+        second = MatchPagesTests.page("https://two.test", "Docs")
+        for pages in ([first], [first, second]):
+            with self.subTest(candidates=len(pages)):
+                self.mock_capture([], pages)
+                result = json.loads(self.run_main(self.tree_with_shared_title()))
+                self.assertEqual([(item["workspace"], item["window_id"], item["url"]) for item in result],
+                                 [("4", "1", None), ("16", "2", None)])
+
+    def test_live_same_title_window_does_not_donate_an_unidentified_stale_page(self):
         self.mock_capture(
-            [{"window_id": "1", "workspace": "1", "url": "https://live.test"}],
-            [MatchPagesTests.page("https://stale.test", "Same"),
-             MatchPagesTests.page("https://second.test", "Same")])
-        result = json.loads(self.run_main(self.tree("Same", "Same")))
-        self.assertEqual([item["url"] for item in result],
-                         ["https://live.test", "https://second.test"])
+            [{"window_id": "1", "workspace": "4", "url": "https://live.test"}],
+            [MatchPagesTests.page("https://stale.test", "Docs"),
+             MatchPagesTests.page("https://second.test", "Docs")])
+        result = json.loads(self.run_main(self.tree_with_shared_title()))
+        self.assertEqual([item["url"] for item in result], ["https://live.test", None])
+        self.assertEqual([(item["capture_status"], item["capture_reason"]) for item in result],
+                         [("captured", "live-address-bar"), ("ambiguous", "duplicate-window-title")])
+
+    def test_live_same_title_window_keeps_its_verified_url_without_assigning_other_candidates(self):
+        self.mock_capture(
+            [{"window_id": "1", "workspace": "4", "url": "https://live.test"}],
+            [MatchPagesTests.page("https://second.test", "Docs"),
+             MatchPagesTests.page("https://live.test", "Docs")])
+        result = json.loads(self.run_main(self.tree_with_shared_title()))
+        self.assertEqual([item["url"] for item in result], ["https://live.test", None])
 
     def run_main(self, stdin_text):
         out, err = io.StringIO(), sys.stdout

@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import re
+from select import select
 import subprocess
 import sys
 import time
@@ -14,6 +16,21 @@ from types import SimpleNamespace
 
 from workspace_groups import (GroupError, exact, identity, number, owner_alive,
                               process_identity, quote, validate_view, walk)
+
+PLACEHOLDER_INSTANCE = re.compile(r"\^(never-i3-group-[a-f0-9]{32})\$")
+CLAIM_WINDOW_CLASS = "I3GroupRestore"
+CLAIM_TIMEOUT = 0.5
+
+
+def placeholder_instance(node):
+    # i3 reports its internal window-ID match as {}.
+    rules = [rule for rule in node["swallows"] if rule]
+    if (len(rules) == 1 and isinstance(rules[0], dict) and rules[0].keys() == {"instance"} and
+            isinstance(rules[0]["instance"], str)):
+        match = PLACEHOLDER_INSTANCE.fullmatch(rules[0]["instance"])
+        if match:
+            return match[1]
+    return None
 
 
 def rule_matches(con, rule):
@@ -77,16 +94,62 @@ class Restore:
             display.intern_atom("_I3_GROUP_PLACEHOLDER"), Xatom.STRING, 8, token.encode())
         display.sync()
 
-    def remove_placeholder(self, window, token):
+    @contextmanager
+    def claim_placeholders(self, placeholders):
+        """Let i3 replace its placeholders with windows that we own."""
+        instances = {}
+        for node in placeholders:
+            if instance := placeholder_instance(node):
+                instances[node["id"]] = instance
+        if not instances:
+            yield None, {}
+            return
+
+        from Xlib import X, Xatom
         display = self.xdisplay()
-        display.grab_server()
+        root = display.screen().root
+        user_time = display.intern_atom("_NET_WM_USER_TIME")
+        windows = {}
         try:
-            if self.property(window, "_I3_GROUP_PLACEHOLDER") == token:
-                display.create_resource_object("window", window).destroy()
-            display.sync()
+            for slot, instance in instances.items():
+                window = root.create_window(0, 0, 1, 1, 0, X.CopyFromParent, X.InputOutput,
+                                            event_mask=X.StructureNotifyMask)
+                windows[slot] = window
+                window.set_wm_class(instance, CLAIM_WINDOW_CLASS)
+                window.change_property(user_time, Xatom.CARDINAL, 32, [0])
+                window.map()
+            display.flush()
+
+            # i3 reparents managed windows even on hidden workspaces.
+            waiting = {window.id for window in windows.values()}
+            deadline = time.monotonic() + CLAIM_TIMEOUT
+            while waiting:
+                while display.pending_events():
+                    event = display.next_event()
+                    if event.type == X.ReparentNotify and event.parent.id != root.id:
+                        waiting.discard(event.window.id)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or (waiting and not select([display], [], [], remaining)[0]):
+                    break
+
+            # Confirm each temporary window landed in its slot.
+            tree = self.controller.tree() if len(waiting) < len(windows) else None
+            claimed = {}
+            if tree is not None:
+                for slot, window in windows.items():
+                    if window.id in waiting:
+                        continue
+                    node = tree.find_by_id(slot)
+                    if node and node.window == window.id and not node.ipc_data.get("swallows"):
+                        claimed[slot] = node
+            yield tree, claimed
         finally:
-            display.ungrab_server()
+            for window in windows.values():
+                window.destroy()
+            # Drain events before Xlib reuses window IDs.
             display.sync()
+            while display.pending_events():
+                display.next_event()
 
     def reserved(self, *groups):
         session = self.state.get("session_restore", {})
@@ -119,15 +182,22 @@ class Restore:
     def session_end(self, token):
         session = self.state.get("session_restore", {})
         if session.get("token") != token:
-            return
+            return 0, 0
         session["cancelled"] = True
+        self.stop_placement_retries("session", token)
+        pending = failed = 0
         for operation in list(self.state["leases"]):
-            self.release(operation, cancelled=True)
+            operation_pending, operation_failed = self.release(operation, cancelled=True)
+            pending += operation_pending
+            failed += operation_failed
         for operation, placeholders in session.get("placeholders", {}).items():
-            self.cleanup_placeholders(operation, placeholders)
+            operation_pending, operation_failed = self.cleanup_placeholders(operation, placeholders)
+            pending += operation_pending
+            failed += operation_failed
         self.state.pop("session_restore", None)
         self.controller.save()
         self.controller.resume_workers()
+        return pending, failed
 
     def session_views(self, token, view, mappings=None):
         self.session_lease(token)
@@ -163,43 +233,63 @@ class Restore:
     def cleanup_placeholders(self, operation, placeholders=None):
         lease = self.state["leases"].get(operation, {})
         placeholders = lease.get("placeholders", {}) if placeholders is None else placeholders
+        deferred = self.state.get("placeholder_cleanup", {})
+        prefix = "_group_" + operation + "_"
+        pending = []
         for node in walk(self.controller.tree().ipc_data):
-            if (node.get("swallows") and node.get("window") and
-                    any(mark.startswith("_group_" + operation + "_") for mark in node.get("marks", []))):
-                window = node["window"]
-                if str(window) not in placeholders:
-                    self.tag_placeholder(window, operation)
-                self.remove_placeholder(window, operation)
-        for window in placeholders:
-            self.remove_placeholder(int(window), operation)
+            window = node.get("window")
+            if not window or not node.get("swallows"):
+                continue
+            if (any(mark.startswith(prefix) for mark in node.get("marks", [])) or
+                    (str(window) in placeholders and self.property(window, "_I3_GROUP_PLACEHOLDER") == operation)):
+                pending.append(node)
+        with self.claim_placeholders(pending) as (_, claimed):
+            unclaimed = [node for node in pending if node["id"] not in claimed]
+        if unclaimed and operation not in deferred:
+            print(f"Restore: could not retire {len(unclaimed)} layout placeholder(s)", file=sys.stderr, flush=True)
+        remaining = {str(node["window"]): node["id"] for node in unclaimed if placeholder_instance(node)}
+        if remaining:
+            self.state.setdefault("placeholder_cleanup", {})[operation] = remaining
+        else:
+            deferred.pop(operation, None)
         lease["placeholders"] = {}
+        return len(remaining), len(unclaimed) - len(remaining)
 
     def release(self, operation, cancelled=False):
         lease = self.state["leases"].get(operation)
         if not lease:
-            return
+            return 0, 0
         lease["cancelled"] = bool(cancelled or lease.get("cancelled"))
         self.controller.save()
         session = self.state.get("session_restore", {})
+        cleanup = (0, 0)
         if not lease["cancelled"] and lease.get("session") and self.session_active() and \
                 session.get("token") == lease["session"]:
             # Keep placeholders for late arrivals.
             session.setdefault("placeholders", {})[operation] = lease["placeholders"]
         else:
-            self.cleanup_placeholders(operation)
+            self.stop_placement_retries("operation", operation)
+            cleanup = self.cleanup_placeholders(operation)
         self.state["leases"].pop(operation, None)
         self.controller.save()
         self.controller.resume_workers()
+        return cleanup
 
     def cancel_group_change(self, group, session_token=None):
         session = self.state.get("session_restore")
         if session and session.get("token") != session_token:
             session["cancelled"] = True
+            self.stop_placement_retries("session", session["token"])
             self.controller.save()
         for operation, lease in list(self.state["leases"].items()):
             if lease["group"] != group:
                 self.release(operation, cancelled=True)
         self.controller.resume_workers()
+
+    def stop_placement_retries(self, key, value):
+        for launch in self.state["launches"].values():
+            if launch.get("xwindow") and not launch.get("done") and launch.get(key) == value:
+                launch["done"] = True
 
     def forget_window(self, con_id):
         for launch in self.state["launches"].values():
@@ -283,20 +373,27 @@ class Restore:
         try:
             process = subprocess.Popen(command, cwd=directory, env=environment, start_new_session=True,
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.processes[launch_id] = process
-            record["owner"] = [process.pid, process_identity(process.pid)]
-            self.controller.save()
-        except OSError:
-            record["done"] = True
+        except OSError as error:
+            record.update(done=True, error=str(error) or "could not start program")
             self.controller.save()
             raise
+        self.processes[launch_id] = process
+        record["owner"] = [process.pid, process_identity(process.pid)]
+        self.controller.save()
         return launch_id
 
     def window_token(self, con):
-        pending = {token for token, launch in self.state["launches"].items()
-                   if not launch.get("done") and con.window not in launch["before"]}
+        if getattr(con, "window_class", None) == CLAIM_WINDOW_CLASS:
+            return None
+        launches = self.state["launches"]
+        pending = {token for token, launch in launches.items()
+                   if not launch.get("done") and con.window not in launch["before"] and
+                   launch.get("xwindow") in (None, con.window)}
         if not pending:
             return None
+        pinned = {token for token in pending if launches[token].get("xwindow") == con.window}
+        if pinned:
+            return next(iter(pinned)) if len(pinned) == 1 else None
         instance = con.window_instance or ""
         startup = self.property(con.window, "_NET_STARTUP_ID")
         matches = {token for token in pending if token in (instance, startup)}
@@ -316,7 +413,6 @@ class Restore:
         matches.update(token for token in pending if ("I3_GROUP_LAUNCH=" + token).encode() in environment)
         if not matches:
             # Reused browser tokens fall back to the oldest matching launch.
-            launches = self.state["launches"]
             fits = [token for token in pending if any(rule_matches(con, rule) for rule in launches[token].get("match", []))]
             return min(fits, key=lambda token: launches[token].get("created", 0), default=None)
         return next(iter(matches)) if len(matches) == 1 else None
@@ -335,18 +431,37 @@ class Restore:
         tree = controller.tree()
         placeholder = next((node for node in tree.descendants()
                             if launch["mark"] in (node.marks or []) and node.ipc_data.get("swallows")), None)
-        if placeholder and placeholder.window:
-            controller.command(f"[con_id={con.id}] swap container with con_id {placeholder.id}")
-            self.remove_placeholder(placeholder.window, launch["operation"])
-        else:
+        error = None
+        retry = False
+        if not placeholder or not placeholder.window:
             name = controller.workspace_name(group, slot)
             ws = con.workspace()
             if ws and ws.num != number(group, slot, controller.groups):
                 controller.command(f"[con_id={con.id} workspace={exact(ws.name)}] move --no-auto-back-and-forth container to workspace {quote(name)}")
-        moved = controller.tree().find_by_window(con.window)
-        if not moved or not moved.workspace() or moved.workspace().num != number(group, slot, controller.groups):
+        elif placeholder_instance(placeholder.ipc_data) != f"never-{token}":
+            error = "saved layout placeholder has an invalid swallow rule"
+        else:
+            with self.claim_placeholders([placeholder.ipc_data]) as (claimed_tree, claimed):
+                replacement = claimed.get(placeholder.id)
+                if replacement is None:
+                    error = "i3 did not retire the saved layout placeholder"
+                    retry = True
+                elif claimed_tree.find_by_window(con.window) is None:
+                    error = "new window closed before it could be placed"
+                else:
+                    try:
+                        controller.command(f"[id={con.window}] swap container with con_id {replacement.id}")
+                    except GroupError as failure:
+                        error = str(failure)
+        moved = controller.tree().find_by_window(con.window) if error is None else None
+        if error is not None:
+            launch.update(done=not retry, error=error)
+            if retry:
+                launch.update(window=con.id, xwindow=con.window)
+        elif not moved or not moved.workspace() or moved.workspace().num != number(group, slot, controller.groups):
             launch["error"] = "new window did not reach its captured destination"
         else:
+            launch.pop("error", None)
             launch.update(window=moved.id, xwindow=con.window, done=True)
             controller.known[moved.id] = moved.workspace().num
             controller.overflow_seen.add(moved.id)
@@ -398,6 +513,8 @@ class Restore:
                 print(f"Restore: showed window {window:#x} left hidden by an i3 restart", file=sys.stderr, flush=True)
 
     def maintain(self):
+        for operation, placeholders in list(self.state.get("placeholder_cleanup", {}).items()):
+            self.cleanup_placeholders(operation, placeholders)
         session = self.state.get("session_restore")
         if session and not owner_alive(session["owner"]):
             self.session_end(session["token"])
@@ -425,18 +542,33 @@ class Restore:
                 self.state["launches"].pop(token, None)
         self.controller.save()
 
-    def missing_launches(self, launches):
+    def missing_launches(self, launches, details=False, outcomes=False):
         tree = self.controller.tree()
-        missing = []
+        missing = {}
+        pending, failed = {}, {}
         for launch in launches:
             con = tree.find_by_id(launch.get("window")) if launch.get("window") else None
             if not con and launch.get("xwindow"):
                 con = tree.find_by_window(launch["xwindow"])  # Container IDs change when i3 restarts.
             if (not launch.get("done") or launch.get("error") or launch.get("transferred") or
                     not con or not con.workspace() or
-                    con.workspace().num != number(launch["group"], launch["slot"])):
-                missing.append(launch["workspace"])
-        return sorted(set(missing))
+                    con.workspace().num != number(launch["group"], launch["slot"], self.controller.groups)):
+                workspace = launch["workspace"]
+                error = launch.get("error")
+                if outcomes:
+                    transferred = launch.get("transferred")
+                    destination = failed if transferred or (launch.get("done") and error) else pending
+                    reason = error or ("window was moved by the user" if transferred else "window did not appear in time")
+                    destination.setdefault(workspace, set()).add(reason)
+                elif error:
+                    missing[workspace] = error
+                else:
+                    missing.setdefault(workspace, "window did not appear in time")
+        if outcomes:
+            return {kind: {workspace: ", ".join(sorted(reasons))
+                           for workspace, reasons in sorted(entries.items())}
+                    for kind, entries in (("pending", pending), ("failed", failed))}
+        return dict(sorted(missing.items())) if details else sorted(missing)
 
     def ready_launches(self, launches):
         missing = self.missing_launches(launches)
@@ -457,9 +589,14 @@ class Restore:
             self.session_lease(values["token"])
             launches = [launch for launch in self.state["launches"].values()
                         if launch.get("session") == values["token"]]
-            return self.ready_launches(launches) if action == "session-ready" else self.missing_launches(launches)
+            if action == "session-ready":
+                return self.ready_launches(launches)
+            return self.missing_launches(launches, details=values.get("details", False),
+                                         outcomes=values.get("outcomes", False))
         if action == "session-end":
-            self.session_end(values["token"])
+            pending, failed = self.session_end(values["token"])
+            if values.get("details"):
+                return {"cleanup_pending": pending, "cleanup_failed": failed}
             return True
         if action == "begin":
             return self.begin(**values)

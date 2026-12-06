@@ -233,7 +233,8 @@ Single-group profiles use the selected group; override with `--group=B`.
 
 Autosave runs at shutdown, exit, and every 15 minutes with browser automation
 off. Existing snapshots stay protected until this login saves or restores
-successfully. Failed autosaves are reported at restore.
+successfully. Restore reports autosave failures, including socket discovery
+errors. Confirmed i3 exit or systemd shutdown skips autosave.
 
 Snapshots publish atomically; profiles share a display lock. Keep `resurrect*`
 private. Validate with `--check`; recover the prior generation with `restore --previous`.
@@ -241,18 +242,28 @@ private. Validate with `--check`; recover the prior generation with `restore --p
 | Application | State and limits |
 | --- | --- |
 | Zathura | File and page when readable. |
-| Zen/Helium | Address-bar URL or browser session file. Ambiguous windows launch plain. |
+| Zen/Helium | Active page per window. Unresolved pages open a plain window. |
 | Ghostty | Directory and first tmux, `hpc`, or `hpcz` session per window. Local tmux restores once before attach, including each window's focused pane. |
 
-`ZEN_LIVE_URL_CAPTURE=0` disables automation. `ZEN_PROFILE_ROOTS`,
+Cold tmux restore uses the optimized path when the pinned plugin files match.
+
+Manual saves verify address-bar copies. Autosaves match session files across
+groups. Save and restore warn when URLs are missing or cannot be paired with
+launch commands. For manual recovery, the snapshot's `meta/browser-recovery.json`
+holds each browser's last complete capture or unverified fallback URLs.
+
+`ZEN_LIVE_URL_CAPTURE=0` disables address-bar capture. `ZEN_PROFILE_ROOTS`,
 `HELIUM_PROFILE_ROOTS` and `I3_RESURRECT_PROC_ROOT` override lookup roots.
 
 Free saved slots stay. Collisions use the nearest free slot on the same display,
 then any free slot, else share the original. Only launched windows move. A saved
 `labroute on` runs in the background; `hpc`/`hpcz`, including in restored tmux
-panes, wait for it, and failures notify. All groups launch before the shared wait
-(`I3_RESURRECT_SESSION_WAIT=45`); switching groups cancels pending launches.
-Placement and reattach details: `last-restore.json`.
+panes, wait for it, and failures notify.
+All groups launch before the shared wait for pending windows
+(`I3_RESURRECT_SESSION_WAIT=45`). Switching groups cancels pending launches.
+i3 retries placeholder claims during restore and cleanup afterward.
+`last-restore.json` records placement failures, unfinished cleanup, and
+reattach details.
 
 Other defaults: `I3_RESURRECT_WAIT_ATTEMPTS=120`, `I3_RESURRECT_POLL_INTERVAL=0.25`,
 `I3_RESURRECT_LABROUTE_TIMEOUT=45`. Override helpers with

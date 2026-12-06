@@ -90,10 +90,11 @@ def source_path(name):
     return path if path.exists() else ROOT / ("executable_" + name)
 
 
-def socket_path():
+def socket_path(*, timeout=None, stderr=None):
     value = os.environ.get("I3SOCK")
     if not value:
-        value = subprocess.check_output(["i3", "--get-socketpath"], text=True).strip()
+        value = subprocess.check_output(["i3", "--get-socketpath"], text=True,
+                                        timeout=timeout, stderr=stderr).strip()
     if not value:
         raise GroupError("No i3 session socket")
     return value

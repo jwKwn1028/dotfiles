@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2154 # Plugin variables.
+CURRENT_DIR="$HOME/.tmux/plugins/tmux-resurrect/scripts"
+restore="$CURRENT_DIR/restore.sh"
+
+# tmux-resurrect cff343c
+if ! (cd "$CURRENT_DIR" && sha256sum --check --status) 2>/dev/null <<'PIN'
+e90213fe22e672c56fe8c8ab4bfe9522fb405683d81367ab91c497dc5886ffc0  restore.sh
+815e2206035ca3214bf5850d75787b214ca080109d405d86ba3ba334141972ab  process_restore_helpers.sh
+9c2ec8a6741bc16d5eca21933c98190775b579e8bf5f7c8f8cce833b04ff52de  helpers.sh
+6d58958f561c40ebe08be33a3f10e176f124828758c909cc4ef536fe27e4683f  variables.sh
+PIN
+then
+    exec "$restore"
+fi
+
+# Load definitions before calling main.
+# shellcheck disable=SC1090
+if ! source <(sed '1,3d; $d' "$restore") || ! declare -F main >/dev/null; then
+    exec "$restore"
+fi
+
+is_line_type() {
+    [[ $2 == "$1"* ]]
+}
+
+pane_exists() {
+    local indices
+    indices=$(tmux list-panes -t "$1:$2" -F '#{pane_index}' 2>/dev/null) || return 1
+    [[ $'\n'"$indices"$'\n' == *$'\n'"$3"$'\n'* ]]
+}
+
+window_exists() {
+    local indices
+    indices=$(tmux list-windows -t "$1" -F '#{window_index}' 2>/dev/null) || return 1
+    [[ $'\n'"$indices"$'\n' == *$'\n'"$2"$'\n'* ]]
+}
+
+remove_first_char() {
+    printf '%s\n' "${1:1}"
+}
+
+_just_command() {
+    printf '%s\n' "${1%% *}"
+}
+
+_proc_matches_full_command() {
+    local command=$1 pattern=$2
+    if [[ $pattern == '~'* ]]; then
+        [[ $command =~ (${pattern:1}) ]]
+    else
+        [[ $command =~ (^${pattern}\ ) || $command =~ (^${pattern}$) ]]
+    fi
+}
+
+_restore_all_processes() {
+    [[ $process_setting == :all: ]]
+}
+
+_process_on_the_restore_list() {
+    local pattern
+    for pattern in "${patterns[@]}"; do
+        _proc_matches_full_command "$1" "$pattern" && return 0
+    done
+    return 1
+}
+
+_get_inline_strategy() {
+    local index
+    for index in "${!rules[@]}"; do
+        if [[ ${rules[index]} == *"$inline_strategy_token"* ]] &&
+            _proc_matches_full_command "$1" "${patterns[index]}"; then
+            _get_proc_restore_command "$1" "${rules[index]}" "${patterns[index]}"
+        fi
+    done
+}
+
+restore_all_pane_processes() {
+    local process_setting defaults rule session_name window_number pane_index dir pane_full_command
+    process_setting=$(get_tmux_option "$restore_processes_option" "$restore_processes")
+    [[ $process_setting == false ]] && return
+    defaults=$(get_tmux_option "$default_proc_list_option" "$default_proc_list")
+
+    local -a rules patterns
+    eval 'set --' "$defaults $process_setting"
+    rules=("$@")
+    for rule in "${rules[@]}"; do
+        patterns+=("${rule%%"$inline_strategy_token"*}")
+    done
+    while IFS=$d read -r session_name window_number pane_index dir pane_full_command; do
+        restore_pane_process "${pane_full_command:1}" "$session_name" "$window_number" "$pane_index" "${dir:1}"
+    done < <(awk -F '\t' 'BEGIN {OFS=FS} /^pane/ && $11 !~ "^:$" {print $2, $3, $6, $8, $11}' "$(last_resurrect_file)")
+}
+
+restore_window_command() {
+    local argument
+    printf '%s' "$1"
+    shift
+    for argument; do
+        argument=${argument//\\/\\\\}
+        argument=${argument//\"/\\\"}
+        argument=${argument//\$/\\\$}
+        argument=${argument//\~/\\~}
+        printf ' "%s"' "$argument"
+    done
+    printf '\n'
+}
+
+emit_window_properties() {
+    local emit=$1
+    local _type session index name _active _flags layout rename target
+    # Preserve the plugin's TSV escapes.
+    # shellcheck disable=SC2162
+    while IFS=$d read _type session index name _active _flags layout rename; do
+        target="$session:$index"
+        "$emit" select-layout -t "$target" "$layout"
+        "$emit" rename-window -t "$target" -- "${name:1}"
+        if [[ $rename == : ]]; then
+            "$emit" set-option -u -t "$target" automatic-rename
+        else
+            "$emit" set-option -t "$target" automatic-rename "$rename"
+        fi
+    done < <(grep '^window' "$(last_resurrect_file)")
+}
+
+restore_window_properties() {
+    emit_window_properties restore_window_command | tmux source-file - ||
+        emit_window_properties tmux
+}
+
+main

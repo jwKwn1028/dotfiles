@@ -302,16 +302,85 @@ class RestoreTests(unittest.TestCase):
                 self.assertEqual(result[1]["command"][-1], "https://two.test")
                 self.assertEqual(result[2]["command"][-1], "https://three.test")
 
-    def test_browser_count_mismatch_leaves_commands_unchanged(self):
+    def test_browser_count_mismatch_warns_without_rewriting_commands(self):
         self.write(self.meta / "tree.json", dict(type="workspace", name="1", nodes=[
             dict(window=n, window_properties={"class": "zen"}) for n in (1, 2)]))
-        self.write(self.meta / "zen-pages.json", [dict(workspace="1", window_id="2", browser="zen",
-                                                     url="https://two.test")])
+        pages = [dict(workspace="1", window_id=str(n), browser="zen", url=f"https://example.test/{n}",
+                      capture_status="captured") for n in (1, 2)]
+        pages_path = self.meta / "zen-pages.json"
+        self.write(pages_path, pages)
         path = self.state / "workspace_1_programs.json"
         programs = [dict(command=["zen"], working_directory="/tmp")]
         self.write(path, programs)
         SNAPSHOT.browser_commands(self.state, self.meta, "1")
         self.assertEqual(SNAPSHOT.read_json(path), programs)
+        self.assertEqual(SNAPSHOT.read_json(pages_path), [dict(page, launch_skipped=True) for page in pages])
+        result = self.run_script("restore", "--check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Zen 2 URL(s) could not be matched to launch commands", result.stdout)
+
+        self.write(path, programs * 2)
+        SNAPSHOT.browser_commands(self.state, self.meta, "1")
+        self.assertEqual(SNAPSHOT.read_json(pages_path), pages)
+
+    def test_unresolved_browser_page_drops_a_stale_url_from_the_launch(self):
+        for browser, command in (("zen", ["flatpak", "run", "app.zen_browser.zen"]),
+                                 ("helium", ["helium"])):
+            self.write(self.meta / "tree.json", dict(type="workspace", name="1", nodes=[
+                dict(window=1, window_properties={"class": browser})]))
+            self.write(self.meta / "zen-pages.json", [
+                dict(workspace="1", window_id="1", browser=browser, url=None, capture_status="ambiguous")])
+            path = self.state / "workspace_1_programs.json"
+            for flag in ("--new-window", "-new-window", "--new-tab", "-new-tab"):
+                for destination in ("https://stale.test", "stale.test/path"):
+                    for args in ([flag, destination], [f"{flag}={destination}"]):
+                        with self.subTest(browser=browser, args=args):
+                            self.write(path, [dict(command=command + args, working_directory="/tmp")])
+                            SNAPSHOT.browser_commands(self.state, self.meta, "1")
+                            self.assertEqual(SNAPSHOT.read_json(path)[0]["command"], command)
+            with self.subTest(browser=browser, dangling=True):
+                args = ["--new-window", "--profile", "work", "-new-tab"]
+                self.write(path, [dict(command=command + args, working_directory="/tmp")])
+                SNAPSHOT.browser_commands(self.state, self.meta, "1")
+                self.assertEqual(SNAPSHOT.read_json(path)[0]["command"], command + ["--profile", "work"])
+
+    def test_browser_page_replacement_preserves_unrelated_launch_arguments(self):
+        self.write(self.meta / "tree.json", dict(type="workspace", name="1", nodes=[
+            dict(window=1, window_properties={"class": "zen"})]))
+        page = "https://captured.test"
+        self.write(self.meta / "zen-pages.json", [
+            dict(workspace="1", window_id="1", browser="zen", url=page, capture_status="captured")])
+        path = self.state / "workspace_1_programs.json"
+        launcher = ["flatpak", "run", "--filesystem", "home:ro", "app.zen_browser.zen"]
+        options = ["--profile", "profile:local", "--name=desktop:work"]
+        args = launcher + options + ["https://stale.test/one", "-new-tab=stale.test",
+                                      "--", "https://stale.test/two", "relative-file.html"]
+        self.write(path, [dict(command=args, working_directory="/tmp")])
+        SNAPSHOT.browser_commands(self.state, self.meta, "1")
+        self.assertEqual(SNAPSHOT.read_json(path)[0]["command"],
+                         launcher + options + ["--new-window", page, "--", "relative-file.html"])
+
+    def test_browser_launch_drops_positional_url_after_boolean_flags(self):
+        path = self.state / "workspace_1_programs.json"
+        cases = (
+            ("helium", ["helium", "--proxy-server=socks5://proxy.test"], "--disable-gpu"),
+            ("helium", ["helium"], "-disable-gpu"),
+            ("helium", ["helium"], "--incognito"),
+            ("helium", ["helium"], "--start-maximized"),
+            ("zen", ["zen", "--profile", "profile:local"], "--kiosk"),
+        )
+        for browser, prefix, flag in cases:
+            self.write(self.meta / "tree.json", dict(type="workspace", name="1", nodes=[
+                dict(window=1, window_properties={"class": browser})]))
+            for page in (None, "https://captured.test"):
+                with self.subTest(flag=flag, page=page):
+                    self.write(self.meta / "zen-pages.json", [
+                        dict(workspace="1", window_id="1", browser=browser, url=page)])
+                    command = prefix + [flag]
+                    self.write(path, [dict(command=command + ["https://stale.test"], working_directory="/tmp")])
+                    SNAPSHOT.browser_commands(self.state, self.meta, "1")
+                    expected = command + (["--new-window", page] if page else [])
+                    self.assertEqual(SNAPSHOT.read_json(path)[0]["command"], expected)
 
     def test_tree_changes_abort_save(self):
         result = self.run_script("save", CHANGE_TREE="1")

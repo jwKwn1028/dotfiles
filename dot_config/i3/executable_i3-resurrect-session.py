@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -20,7 +21,7 @@ import time
 import uuid
 
 from workspace_groups import (ControllerUnavailable, GroupError, definitions, filtered_tree, identity, process_identity,
-                              request, session_dir, source_path, validate_view, walk)
+                              request, session_dir, socket_path, source_path, validate_view, walk)
 
 spec = importlib.util.spec_from_file_location("session_snapshot", source_path("i3-resurrect-state.py"))
 snapshot = importlib.util.module_from_spec(spec)
@@ -99,10 +100,14 @@ class Session:
         start, wait = time.monotonic(), float(os.environ.get("I3_RESURRECT_SESSION_WAIT", "45"))
         while True:
             before = getattr(self, "outage", 0)
-            missing = self.rpc("restore-session-missing", token=token)
+            outcomes = self.rpc("restore-session-missing", token=token, details=True, outcomes=True)
             start += getattr(self, "outage", 0) - before  # Exclude restart time.
-            if not missing or time.monotonic() >= start + wait:
-                return missing
+            if isinstance(outcomes, list):
+                outcomes = dict.fromkeys(outcomes, "window did not appear in time")
+            pending = outcomes.get("pending", outcomes)
+            failed = outcomes.get("failed", {})
+            if not pending or time.monotonic() >= start + wait:
+                return pending | failed
             time.sleep(0.25)
 
     @contextmanager
@@ -126,11 +131,12 @@ class Session:
         finally:
             os.close(fd)
 
-    def child(self, action, state, meta, group, check=False, session=None, report=None, validated=False):
+    def child(self, action, state, meta, group, check=False, session=None, report=None, validated=False,
+              browser_pages=None):
         environment = dict(os.environ, I3_RESURRECT_STATE_DIR=str(state), I3_RESURRECT_META_DIR=str(meta),
                            I3_RESURRECT_GROUP=group, I3_RESURRECT_QUIET="1")
         for name in ("I3_RESURRECT_SESSION_TOKEN", "I3_RESURRECT_REPORT_DIR", "I3_RESURRECT_PARENT_LOCK",
-                     "I3_RESURRECT_VALIDATED"):
+                     "I3_RESURRECT_VALIDATED", "I3_RESURRECT_BROWSER_PAGES"):
             environment.pop(name, None)
         if self.lock_path:
             environment["I3_RESURRECT_PARENT_LOCK"] = str(self.lock_path)
@@ -140,6 +146,8 @@ class Session:
             environment["I3_RESURRECT_REPORT_DIR"] = str(report)
         if validated:
             environment["I3_RESURRECT_VALIDATED"] = "1"
+        if browser_pages is not None:
+            environment["I3_RESURRECT_BROWSER_PAGES"] = str(browser_pages)
         try:
             environment.setdefault("I3_RESURRECT_CONTROLLER", str(session_dir() / "controller.sock"))
         except (GroupError, OSError, subprocess.SubprocessError):
@@ -164,7 +172,7 @@ class Session:
             raise GroupError(f"Group {group}: {(error or output).strip() or 'snapshot operation failed'}")
         return output.strip()
 
-    def save(self, check=False):
+    def save(self, check=False, *, automatic=False):
         if check:
             self.child("save", self.state, self.meta, next(iter(self.groups)), check=True)
             return "All-groups save dependencies are available."
@@ -173,7 +181,8 @@ class Session:
             if status["groups"] != self.groups:
                 raise GroupError("Reload i3 after changing group definitions")
             view = validate_view(self.rpc("session-view"), self.groups)
-            before = self.identities(self.tree())
+            tree = self.tree()
+            before = self.identities(tree)
             saved = [group for group in self.groups if any(identity(num, self.groups)[0] == group for num in before)]
             if not saved:
                 raise GroupError("No savable windows; the previous all-groups snapshot is unchanged")
@@ -185,19 +194,23 @@ class Session:
                 state, meta = staging / "state", staging / "meta"
                 state.mkdir()
                 meta.mkdir()
+                browser_pages = staging / "browser-pages.json"
+                saved_tree = {"nodes": [filtered_tree(tree, group, self.groups) for group in saved]}
+                snapshot.atomic_json(browser_pages, snapshot.capture_browser_pages(saved_tree, allow_live=not automatic))
                 for group in saved:
-                    self.child("save", state / group, meta / group, group)
+                    self.child("save", state / group, meta / group, group, browser_pages=browser_pages)
+                browser_pages.unlink()
                 if before != self.identities(self.tree()) or definitions() != self.groups:
                     raise GroupError("Windows or groups changed during save; retry when the desktop settles")
                 (meta / "session.json").write_text(json.dumps(dict(version=1, groups=self.groups, saved=saved, view=view)) + "\n")
-                snapshot.publish(self.state, self.meta, staging.name)
+                warning = snapshot.publish(self.state, self.meta, staging.name)
                 self.arm()
             finally:
                 pointer = self.meta / "snapshot.json"
                 published = snapshot.read_json(pointer).get("current") if pointer.exists() else None
                 if published != staging.name:
                     shutil.rmtree(staging, ignore_errors=True)
-        return "Saved all groups: " + ", ".join(saved) + "."
+        return "\n".join(part for part in ("Saved all groups: " + ", ".join(saved) + ".", warning) if part)
 
     def restore(self, check=False, previous=False):
         if check:
@@ -246,17 +259,18 @@ class Session:
 
     def restore_snapshot(self, previous, check=False):
         state, meta = snapshot.resolve(self.state, self.meta, previous)
-        data = snapshot.validate_session(state, meta)
+        children = {}
+        data = snapshot.validate_session(state, meta, children=children)
+        browser_warning = snapshot.browser_page_warning(snapshot.saved_browser_pages(state, meta, children=children))
         if any(self.groups.get(group) != index for group, index in data["groups"].items()):
             raise GroupError("Saved groups are missing or their indices changed")
         plans = {}
-        for group in data["saved"]:
-            plans[group] = self.child("restore", state / group, meta / group, group, check=True)
+        for group, paths in children.items():
+            plans[group] = self.child("restore", *paths, group, check=True, validated=True)
         if check:
-            return "\n".join(plans.values())
+            return "\n".join([*plans.values(), browser_warning] if browser_warning else plans.values())
         if self.rpc("status")["groups"] != self.groups:
             raise GroupError("Reload i3 after changing group definitions")
-        children = {group: snapshot.resolve(state / group, meta / group) for group in data["saved"]}
         self.start_labroute(children)
         self.start_tmux_restore(children)
         token = uuid.uuid4().hex
@@ -266,6 +280,7 @@ class Session:
         mappings = {}
         cancelled = False
         hidden = False
+        cleanup = {}
         try:
             if self.polybar("polybar_visible"):
                 hidden = True
@@ -290,10 +305,14 @@ class Session:
             missing = self.wait_for_windows(token)
             for group in data["saved"]:
                 settle_report(self.meta / "reports" / token / group / "last-restore.json", missing)
-            try:
-                self.rpc("restore-session-ready", token=token)
-            except GroupError as error:
-                results.append(dict(group="(verification)", status="failed", detail=str(error)))
+            detail = "\n".join(f"Workspace {workspace} ({reason})" for workspace, reason in missing.items())
+            if not missing:
+                try:
+                    self.rpc("restore-session-ready", token=token)
+                except GroupError as error:
+                    detail = str(error)
+            if detail:
+                results.append(dict(group="(verification)", status="failed", detail=detail))
             self.rpc("restore-session-views", token=token, view=data["view"], mappings=mappings)
         except BaseException:
             cancelled = True
@@ -304,15 +323,25 @@ class Session:
                     self.polybar("polybar_show_after_restore")
             finally:
                 try:
-                    self.rpc("restore-session-end", token=token)
+                    cleanup_result = self.rpc("restore-session-end", token=token, details=True)
+                    if isinstance(cleanup_result, dict):
+                        cleanup = cleanup_result
+                except GroupError as error:
+                    cleanup = {"error": str(error)}
+                    results.append(dict(group="(cleanup)", status="failed", detail=str(error)))
                 finally:
-                    snapshot.atomic_json(self.meta / "last-restore.json", dict(snapshot=str(state), groups=results,
-                                                                             cancelled=cancelled, operation=token))
+                    report = dict(snapshot=str(state), groups=results, cancelled=cancelled, operation=token)
+                    if any(cleanup.values()):
+                        report["cleanup"] = cleanup
+                    if browser_warning:
+                        report["browser_warning"] = browser_warning
+                    snapshot.atomic_json(self.meta / "last-restore.json", report)
         failures = [result["detail"] for result in results if result["status"] != "ready"]
         if failures:
             raise GroupError("All-groups restore finished with errors:\n" + "\n".join(failures))
         self.arm()
-        return "Restored all groups: " + ", ".join(data["saved"]) + "."
+        summary = "Restored all groups: " + ", ".join(data["saved"]) + "."
+        return f"{summary}\n{browser_warning}" if browser_warning else summary
 
 
 def settle_report(path, missing):
@@ -321,8 +350,8 @@ def settle_report(path, missing):
     report = snapshot.read_json(path)
     for entry in report.get("workspaces", []):
         if entry.get("status") == "launched":
-            late = entry["workspace"] in missing
-            entry.update(status="failed" if late else "ready", detail="window did not appear in time" if late else "")
+            detail = missing.get(entry["workspace"], "")
+            entry.update(status="failed" if detail else "ready", detail=detail)
     snapshot.atomic_json(path, report)
 
 
@@ -333,6 +362,49 @@ def notify(message):
 
 def interrupted(*_):
     raise InterruptedError("Snapshot interrupted")
+
+
+def i3_socket_closed(path):
+    """Whether i3's socket is gone or refuses connections."""
+    try:
+        with socket.socket(socket.AF_UNIX) as connection:
+            connection.setblocking(False)
+            connection.connect(path)
+    except (FileNotFoundError, ConnectionRefusedError):
+        return True
+    except InterruptedError:
+        raise
+    except OSError:
+        pass  # Inconclusive: assume i3 is up.
+    return False
+
+
+def i3_socket_unadvertised():
+    """Check whether a reachable X display advertises no i3 socket."""
+    probe = subprocess.run(["xprop", "-root", "-notype", "I3_SOCKET_PATH"],
+                           capture_output=True, text=True, timeout=2,
+                           env=dict(os.environ, LC_ALL="C"))
+    if probe.returncode:
+        raise GroupError(probe.stderr.strip() or "Could not query the i3 socket on the X display")
+    return probe.stdout.strip() in (
+        "I3_SOCKET_PATH:  no such atom on any window.",
+        "I3_SOCKET_PATH:  not found.",
+    )
+
+
+def stopping():
+    """Whether the system or user manager is stopping."""
+    for scope in ((), ("--user",)):
+        try:
+            state = subprocess.run(["systemctl", *scope, "is-system-running"], capture_output=True,
+                                   text=True, timeout=2).stdout.strip()
+        except InterruptedError:
+            raise
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if state == "stopping":
+            return True
+    return False
 
 
 def main():
@@ -351,14 +423,27 @@ def main():
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, interrupted)
     failure = None
+    auto_socket = None
     try:
         session = Session()
         failure = session.meta / "auto-save-failed.txt"
-        if args.auto and not session.may_autosave():
-            print("Skipped: no restore or manual save since login")
-            return 0
+        if args.auto:
+            if stopping():
+                print("Skipped: systemd is stopping")
+                return 0
+            try:
+                auto_socket = socket_path(timeout=2, stderr=subprocess.DEVNULL)
+            except (GroupError, subprocess.CalledProcessError):
+                if not i3_socket_unadvertised():
+                    raise
+            if auto_socket is None or i3_socket_closed(auto_socket):
+                print("Skipped: no running i3 session")
+                return 0
+            if not session.may_autosave():
+                print("Skipped: no restore or manual save since login")
+                return 0
         if args.action == "save":
-            result = session.save(args.check)
+            result = session.save(args.check, automatic=args.auto)
             if not args.check:
                 failure.unlink(missing_ok=True)
         else:
@@ -370,8 +455,9 @@ def main():
     except (OSError, ValueError, TypeError, KeyError, GroupError, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr)
         if args.auto and failure:
-            failure.parent.mkdir(parents=True, exist_ok=True)
-            failure.write_text(time.strftime("%Y-%m-%d %H:%M ") + str(error) + "\n")
+            if not stopping() and (auto_socket is None or not i3_socket_closed(auto_socket)):
+                failure.parent.mkdir(parents=True, exist_ok=True)
+                failure.write_text(time.strftime("%Y-%m-%d %H:%M ") + str(error) + "\n")
         elif not args.check:
             paused = args.action == "restore" and failure and not session.may_autosave()
             notify(str(error) + ("\nAutomatic saves stay off until Super+Ctrl+Y saves." if paused else ""))
