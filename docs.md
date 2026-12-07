@@ -123,8 +123,8 @@ Log out, pick **i3** in LightDM, and log back in.
   See `~/.config/task/MANUAL.md`.
 - **Session recovery.** `Super+Ctrl+P` restores i3 and reattaches Ghostty.
   `C-b C-r` restores tmux; `C-b C-s` saves. Panes resume Claude Code, Codex,
-  and `hxp` (after Ghostty attaches). Helix reopens its files, cursors and simple
-  splits ([limits](dot_config/helix/docs.md#session-recovery)).
+  Antigravity CLI, and `hxp` (after Ghostty attaches). Helix reopens its files,
+  cursors and simple splits ([limits](dot_config/helix/docs.md#session-recovery)).
   Enable 15-minute saves with `systemctl --user daemon-reload && systemctl --user enable --now tmux-resurrect-save.timer i3-resurrect-save.timer`.
   See the [i3 manual](dot_config/i3/MANUAL.md#i3-resurrect-save-and-restore).
 - **Tmux window names.** Editors show their active file (24 cells), also under
@@ -136,8 +136,16 @@ Log out, pick **i3** in LightDM, and log back in.
 - **Optional scientific software:** nothing installs it; `.zshenv` adds its
   usual paths to PATH, harmless when missing.
 
-Claude Code/Codex plugins, skills, MCP servers, and hooks stay installer-owned
-and unmanaged.
+#### Coding agent CLIs
+
+Install the CLIs you use separately after applying chezmoi.
+
+- **Claude Code** (`claude`). Run `curl -fsSL https://claude.ai/install.sh | bash`. [Claude Code setup](https://code.claude.com/docs/en/overview)
+- **Codex** (`codex`). Run `npm install -g @openai/codex` with the managed npm prefix. [Codex CLI setup](https://github.com/openai/codex#quickstart)
+- **Google Antigravity CLI** (`agy`). Run `curl -fsSL https://antigravity.google/cli/install.sh | bash`. [Antigravity CLI setup](https://antigravity.google/docs/getting-started/?tab=cli)
+
+Launch each CLI to sign in. Chezmoi merges only their baseline settings;
+plugins, skills, MCP servers, and hooks stay installer-owned.
 
 ### 7. Configure new profiles
 

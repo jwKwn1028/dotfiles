@@ -28,7 +28,7 @@ class JkTests(unittest.TestCase):
         (self.root / ".zsh/plugins").mkdir(parents=True)
         (self.root / ".zsh/plugins/zsh-helix-mode").symlink_to(PLUGIN)
         (self.root / ".zshrc").write_text(f'source "{MODULE}"\nPS1="{PROMPT} "\n')
-        self.socket = f"jk-test-{os.getpid()}"
+        self.socket = str(self.root / "tmux.sock")
         self.addCleanup(self.tmux, "kill-server", check=False)
         self.tmux("new-session", "-d", "-s", "t", "-x", "80", "-y", "10",
                   f"env -i PATH={os.environ['PATH']} TERM=tmux-256color "
@@ -36,7 +36,7 @@ class JkTests(unittest.TestCase):
         self.wait_for(lambda: PROMPT in self.screen(), "No prompt")
 
     def tmux(self, *arguments, check=True):
-        return subprocess.run(["tmux", "-L", self.socket, "-f", "/dev/null", *arguments],
+        return subprocess.run(["tmux", "-S", self.socket, "-f", "/dev/null", *arguments],
                               capture_output=True, text=True, check=check).stdout
 
     def wait_for(self, condition, message):

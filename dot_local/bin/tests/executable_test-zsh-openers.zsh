@@ -88,6 +88,9 @@ run_session() {
       FZF_STATUS="$fzf_status" \
       FANCY_STATUS="${FANCY_STATUS:-0}" \
       MISSING="${MISSING:-}" \
+      TMUX="${TEST_TMUX:-}" \
+      SSH_CONNECTION="${TEST_SSH_CONNECTION:-}" \
+      GHOSTTY_SCRATCHPAD="${TEST_SCRATCHPAD:-}" \
       OPEN_LOG="$OPEN_LOG" \
       CONTROL_LOG="$CONTROL_LOG" \
       zsh -f -ic "$SESSION_PROGRAM" </dev/null \
@@ -145,6 +148,20 @@ expect_picked_closes zo zathura "$PDF_FILE"
 expect_picked_closes bo ebook-viewer "$EPUB_FILE"
 expect_picked_closes io xviewer "$PNG_FILE"
 MISSING=xviewer expect_picked_closes io feh "$PNG_FILE"
+
+for guard_var in TEST_TMUX TEST_SSH_CONNECTION TEST_SCRATCHPAD; do
+  env "$guard_var=1" zsh -fc 'true' 2>/dev/null
+  eval "$guard_var=1"
+  for opener_pair in 'so:sioyek' 'zo:zathura' 'bo:ebook-viewer' 'io:xviewer'; do
+    target_file="$PDF_FILE"
+    [[ ${opener_pair%:*} == bo ]] && target_file="$EPUB_FILE"
+    [[ ${opener_pair%:*} == io ]] && target_file="$PNG_FILE"
+    run_session "${opener_pair%:*}" picked "$target_file"
+    wait_for_viewer "${opener_pair#*:}"
+    [[ $(<"$CONTROL_LOG") == survived ]] || fail "${opener_pair%:*} closed under $guard_var"
+  done
+  unset "$guard_var"
+done
 
 expect_direct_stays_open so sioyek "$PDF_FILE"
 expect_direct_stays_open zo zathura "$PDF_FILE"
@@ -346,6 +363,7 @@ run_thunar_session() {
       TERM_PROGRAM="${TEST_TERM_PROGRAM:-ghostty}" \
       TMUX="${TEST_TMUX:-}" \
       SSH_CONNECTION="${TEST_SSH_CONNECTION:-}" \
+      GHOSTTY_SCRATCHPAD="${TEST_SCRATCHPAD:-}" \
       RUN_MODE="$mode" \
       OPEN_LOG="$OPEN_LOG" \
       CONTROL_LOG="$CONTROL_LOG" \
@@ -400,6 +418,7 @@ expect_thunar_stays_open file interactive "viewer=thunar arg=<$folder> arg=<$PDF
 TEST_SSH_CONNECTION=test-session expect_thunar_stays_open bare interactive \
   "viewer=thunar arg=<$folder>"
 TEST_TMUX=test-session expect_thunar_stays_open bare interactive "$dbus_open<$folder>"
+TEST_SCRATCHPAD=1 expect_thunar_stays_open bare interactive "$dbus_open<$folder>"
 TEST_TERM_PROGRAM=xterm expect_thunar_stays_open bare interactive "$dbus_open<$folder>"
 expect_thunar_stays_open bare noninteractive "$dbus_open<$folder>"
 
@@ -435,6 +454,7 @@ run_editor_session() {
   env PATH="$TEST_TMP/bin:$PATH" EDITOR_FILE="$TEST_TMP/zsh-editor" \
     EDITOR_NAME="${TEST_EDITOR:-fake-editor}" EDITOR_STATUS="${EDITOR_STATUS:-0}" \
     THUNAR_CWD="$folder" TERM_PROGRAM=ghostty TMUX="${TEST_TMUX:-}" SSH_CONNECTION= \
+    GHOSTTY_SCRATCHPAD="${TEST_SCRATCHPAD:-}" \
     OPEN_LOG="$OPEN_LOG" CONTROL_LOG="$CONTROL_LOG" \
     zsh -f -ic "$EDITOR_SESSION_PROGRAM" </dev/null >| "$SESSION_OUTPUT" 2>&1 || true
 }
@@ -447,6 +467,11 @@ TEST_TMUX=test-session run_editor_session
 [[ $(<"$OPEN_LOG") == "viewer=editor arg=<.> cwd=<$folder> shell=alive" &&
    $(<"$CONTROL_LOG") == $'status=0\nsurvived' ]] ||
   fail "editor opener in tmux: $(<"$OPEN_LOG") $(<"$CONTROL_LOG")"
+
+TEST_SCRATCHPAD=1 run_editor_session
+[[ $(<"$OPEN_LOG") == "viewer=editor arg=<.> cwd=<$folder> shell=alive" &&
+   $(<"$CONTROL_LOG") == $'status=0\nsurvived' ]] ||
+  fail "editor opener in scratchpad: $(<"$OPEN_LOG") $(<"$CONTROL_LOG")"
 
 TEST_TMUX=test-session EDITOR_STATUS=5 run_editor_session
 [[ $(<"$CONTROL_LOG") == $'status=5\nsurvived' ]] ||

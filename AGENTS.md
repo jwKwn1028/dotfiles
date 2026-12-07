@@ -50,21 +50,19 @@ before creating files with a new prefix.
     literal home paths, private and Tailscale addresses, private keys, and SSH
     and credential files. `run_after_05-enable-git-hooks.sh.tmpl` wires it up.
     Fix a finding rather than committing with `--no-verify`.
-- `.gitignore` excludes agent scaffolding (`.claude`, `.codex`) on purpose;
+- `.gitignore` excludes agent scaffolding (`.claude`, `.codex`, `.gemini`) on purpose;
   `AGENTS.md` and `CLAUDE.md` are the deliberate exceptions so a fresh clone
   gets these rules. Keep both free of secrets.
 
 ## Agent tooling this repo does not manage
 
-Claude Code and Codex plugins, skills, MCP servers, agent definitions, and
-installer-wired hooks are **out of scope**. Don't add them, don't restore one
-you see in `$HOME` but not here, and don't investigate drift in them — each
-installer keeps its own registration current, so a copy in Git goes stale and
-downgrades the live one. The only exceptions are
-`private_dot_claude/modify_private_settings.json` (stable settings only) and
-`private_dot_codex/modify_private_config.toml` (`model` and
-`model_reasoning_effort` only). Both modify scripts must preserve installer-owned
-keys already present in the live files.
+Claude Code, Codex, and Antigravity plugins, skills, MCP servers, agent
+definitions, and installer-wired hooks are **out of scope** — each installer
+keeps its own registration current, so don't add, restore, or investigate drift
+in them. Only `private_dot_claude/modify_private_settings.json`,
+`private_dot_codex/modify_private_config.toml`, and
+`private_dot_gemini/private_antigravity-cli/modify_private_settings.json` are
+tracked, and each merges its pinned keys while preserving live keys.
 
 ## Provisioning
 

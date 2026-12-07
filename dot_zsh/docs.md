@@ -56,14 +56,15 @@ The fzf keys need fzf's installed widgets. Editor keymaps are separate: see
 | `tlp-full` | Temporarily set BAT0 to 90% start / 95% stop until limits are restored or the machine reboots. |
 | `tlp-restore` | Restore BAT0's configured charge thresholds (currently 75% start / 80% stop). |
 | `t` / `tl` / `tn NAME` / `tk NAME` | tmux: `main` / list / new / kill. |
-| `ta [NAME]` | Attach or pick with `j`/`k`; restores the last save if tmux is down. |
+| `ta [NAME]` | Attach or pick with `j`/`k`; restores the last save if tmux is down or not yet restored or saved. |
 | `tm [NAME]` | Attach, create, or pick a tmux session. |
 | `wtail FILE...` | Watch each file's last ten lines, refreshing every ten seconds. |
 | `zpup` | Fast-forward Git-based Zsh plugins; `sz` loads the updates. |
 | `poweroff` | Confirm within ten seconds, save sessions, and shut down. |
 
-\* In local interactive Ghostty outside tmux/SSH, these close the shell before
-opening a window. Missing editors or failed Thunar startup keep it open.
+\* In local interactive Ghostty outside tmux, SSH and the scratchpad, these
+close the shell before opening a window. Missing editors or failed Thunar
+startup keep it open.
 
 Short aliases: `h` (Helix here), `v` (Vim here), `mo` (Micro), `ff`
 (fastfetch every 15 s; tmux restores it), `twt` (taskwarrior-tui), `tcal`

@@ -513,6 +513,14 @@ done < "$WORKSPACES_FILE"
 resurrect_state normalize-group "$STATE_DIR" "$META_DIR" --group "$SOURCE_GROUP"
 browser_warning="$(resurrect_state publish "$PROFILE_STATE_DIR" "$PROFILE_META_DIR" "${STAGING##*/}")"
 STAGING=""
+if [ -z "${I3_RESURRECT_PARENT_LOCK:-}" ] && [ "${I3_RESURRECT_SAVE_TMUX:-1}" != 0 ]; then
+    if [ -x "$HOME/.local/bin/tmux-resurrect-autosave" ]; then
+        env -u TMUX "$HOME/.local/bin/tmux-resurrect-autosave" >/dev/null 2>&1 9>&- || true
+    elif [ -f "$HOME/.tmux/plugins/tmux-resurrect/scripts/save.sh" ] &&
+        command -v tmux >/dev/null 2>&1 && tmux -L default has-session 2>/dev/null; then
+        tmux -L default run-shell "$HOME/.tmux/plugins/tmux-resurrect/scripts/save.sh quiet" >/dev/null 2>&1 9>&- || true
+    fi
+fi
 if [ -n "$browser_warning" ]; then
     printf '%s\n' "$browser_warning"
 fi

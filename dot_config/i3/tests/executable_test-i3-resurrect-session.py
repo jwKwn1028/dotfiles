@@ -76,7 +76,7 @@ class SessionTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         environment = patch.dict(os.environ, I3_RESURRECT_STATE_DIR=str(self.root / "state"),
                                  I3_RESURRECT_META_DIR=str(self.root / "meta"), XDG_RUNTIME_DIR=str(self.root / "runtime"),
-                                 I3SOCK=str(self.root / "i3.sock"))
+                                 I3SOCK=str(self.root / "i3.sock"), I3_RESURRECT_SAVE_TMUX="0")
         environment.start()
         self.addCleanup(environment.stop)
         self.session = module.Session()

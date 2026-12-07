@@ -18,7 +18,7 @@ fi
 unalias c z 2>/dev/null || true
 # Close local Ghostty shells before GUI launches to preserve keyboard focus.
 _close_gui_terminal() {
-  if [[ -o interactive && $TERM_PROGRAM == ghostty && -z $TMUX && -z $SSH_CONNECTION ]]; then
+  if [[ -o interactive && $TERM_PROGRAM == ghostty && -z ${TMUX-}${SSH_CONNECTION-}${GHOSTTY_SCRATCHPAD-} ]]; then
     (( $# )) && { ( sleep 0.05; "$@" ) </dev/null >/dev/null 2>&1 &! }
     exit 0
   fi

@@ -80,12 +80,16 @@ snap/firefox/common/.mozilla/firefox/
 .local/bin/tailscale-remote-connect
 {{ end -}}
 
-# Keep agent-owned state local; manage only the two stable settings targets.
+# Agent state stays local; manage only the settings targets.
 .claude.json*
 .claude/*
 !.claude/settings.json
 .codex/*
 !.codex/config.toml
+.gemini/*
+!.gemini/antigravity-cli
+.gemini/antigravity-cli/*
+!.gemini/antigravity-cli/settings.json
 
 # Mint i3/X11 profile only.
 {{ if or (ne $class "desktop") (ne $desktopProfile "linuxmint-i3-x11") -}}

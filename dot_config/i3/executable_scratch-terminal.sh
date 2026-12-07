@@ -47,7 +47,7 @@ created=false
 if [ -z "$state" ]; then
     created=true
     ghostty --class="$TERMINAL_CLASS" --gtk-single-instance=false \
-        --env=ZSH_BANNER_DISABLE=1 --working-directory=home \
+        --env=ZSH_BANNER_DISABLE=1 --env=GHOSTTY_SCRATCHPAD=1 --working-directory=home \
         </dev/null >/dev/null 2>&1 9>&- &
     terminal_pid=$!
     trap 'kill "$terminal_pid" 2>/dev/null || true; wait "$terminal_pid" 2>/dev/null || true' EXIT

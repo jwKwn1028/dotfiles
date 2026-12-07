@@ -103,7 +103,8 @@ def run(dual=False):
             rpc("select", group="B")
             session_environment = dict(environment, I3_RESURRECT_STATE_DIR=str(directory / "resurrect-session"),
                                        I3_RESURRECT_META_DIR=str(directory / "resurrect-meta-session"),
-                                       I3_RESURRECT_TMUX_RESTORE="", I3_RESURRECT_POLL_INTERVAL="0.05",
+                                       I3_RESURRECT_TMUX_RESTORE="", I3_RESURRECT_SAVE_TMUX="0",
+                                       I3_RESURRECT_POLL_INTERVAL="0.05",
                                        I3_RESURRECT_WAIT_ATTEMPTS="100", ZEN_LIVE_URL_CAPTURE="0")
             session_helper = directory / "i3/i3-resurrect-session.py"
 

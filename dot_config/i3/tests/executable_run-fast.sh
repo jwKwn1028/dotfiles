@@ -10,6 +10,7 @@ PACKAGE_MANIFEST="$(dirname "$(dirname "$I3_ROOT")")/.chezmoidata/packages.toml"
 [ -r "$PACKAGE_MANIFEST" ] || PACKAGE_MANIFEST=""
 WORK_ROOT="$(mktemp -d)"
 export PYTHONDONTWRITEBYTECODE=1
+export I3_RESURRECT_SAVE_TMUX=0
 
 cleanup() {
     rm -rf "$WORK_ROOT"

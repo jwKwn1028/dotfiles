@@ -1,11 +1,60 @@
-#!/bin/sh
-# Skip until C-b C-r / C-b C-s, so a fresh server keeps the snapshot.
+#!/bin/zsh -f
 tmux has-session 2>/dev/null || exit 0
-# Shutdown is already killing pane programs; keep the last good save.
-[ "$(systemctl is-system-running 2>/dev/null)" != stopping ] || exit 0
-dir=$(tmux show -gqv @resurrect-dir)
-dir=${dir:-${XDG_DATA_HOME:-$HOME/.local/share}/tmux/resurrect}
-if [ -e "$dir/last" ] && [ -z "$(tmux show -sqv @resurrect-armed)" ]; then
-  exit 0
+[[ $(systemctl is-system-running 2>/dev/null) != stopping &&
+   $(systemctl --user is-system-running 2>/dev/null) != stopping ]] || exit 0
+
+lock=${XDG_RUNTIME_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/tmux-resurrect.lock
+mkdir -p -- "${lock:h}" && : >>"$lock" && zmodload zsh/system zsh/datetime || exit 1
+if [[ ${TMUX_RESURRECT_TIMER-} == 1 || ${TMUX_RESURRECT_DETACH-} == 1 ]]; then
+  zsystem flock -t 0 "$lock" 2>/dev/null || exit 0
+else
+  zsystem flock -t 15 -i 0.05 "$lock" 2>/dev/null || exit 1
 fi
-exec tmux run-shell "$HOME/.tmux/plugins/tmux-resurrect/scripts/save.sh quiet"
+
+tmux has-session 2>/dev/null || exit 0
+[[ -z $(tmux show -sqv @resurrect-restoring 2>/dev/null) ]] || exit 0
+
+dir=$(tmux show -gqv @resurrect-dir 2>/dev/null)
+if [[ -z $dir ]]; then
+  if [[ -d $HOME/.tmux/resurrect ]]; then
+    dir=$HOME/.tmux/resurrect
+  else
+    dir=${XDG_DATA_HOME:-$HOME/.local/share}/tmux/resurrect
+  fi
+else
+  [[ $dir == '~'* ]] && dir=$HOME${dir#\~}
+  dir=${dir//\$HOME/$HOME}
+  [[ $dir == *'$HOSTNAME'* ]] && dir=${dir//\$HOSTNAME/$(hostname)}
+fi
+
+if [[ ${TMUX_RESURRECT_MANUAL-} != 1 ]]; then
+  existing=($dir/tmux_resurrect_*.txt(N.[1]))
+  if [[ -z $(tmux show -sqv @resurrect-armed 2>/dev/null) ]] &&
+     [[ -e $dir/last || -L $dir/last || ${#existing} -gt 0 ]]; then
+    exit 0
+  fi
+fi
+
+save=${TMUX_RESURRECT_SAVE_SCRIPT:-$HOME/.tmux/plugins/tmux-resurrect/scripts/save.sh}
+[[ -f $save ]] || exit 0
+
+if [[ ${TMUX_RESURRECT_TIMER-} == 1 ]]; then
+  cleanup() { tmux set -su @resurrect-autosave 2>/dev/null || true }
+  trap cleanup EXIT
+  trap 'cleanup; exit 130' INT
+  trap 'cleanup; exit 143' TERM HUP
+  tmux set -s @resurrect-autosave $((EPOCHSECONDS + 30))
+fi
+
+last_name=$(readlink "$dir/last" 2>/dev/null) || last_name=
+for (( n = 0; n < 10; n++ )); do
+  strftime -s ts '%Y%m%dT%H%M%S' $EPOCHSECONDS
+  name=tmux_resurrect_$ts.txt
+  [[ -e $dir/$name || -L $dir/$name || ${last_name:t} == $name ]] || break
+  sleep 0.2
+done
+if [[ ${TMUX_RESURRECT_MANUAL-} == 1 ]]; then
+  tmux run-shell "${(qq)save}"
+else
+  tmux run-shell "${(qq)save} quiet"
+fi

@@ -23,6 +23,10 @@ EOF
 
 cat >"$MOCK_BIN/i3-msg" <<'EOF'
 #!/usr/bin/env bash
+if [ "$1" = -t ] && [ "${2:-}" = get_tree ] && [ -n "${I3_RESTART_TEST_TREE:-}" ]; then
+    printf '%s\n' "$I3_RESTART_TEST_TREE"
+    exit 0
+fi
 printf 'i3-msg:%s\n' "$*" >>"$I3_RESTART_TEST_LOG"
 if [ "$I3_RESTART_TEST_MESSAGE_FAILURE" = 1 ]; then
     printf 'mock IPC error\n' >&2
@@ -79,5 +83,23 @@ fi
 [ "$(grep -c '^notify:' "$LOG")" -eq 1 ] ||
     fail 'restart failure did not emit exactly one notification'
 grep -Fq 'mock IPC error' "$ERR" || fail 'i3 IPC diagnostics were lost'
+
+: >"$LOG"
+I3_RESTART_TEST_TREE='{"type":"workspace","name":"1: code","floating_nodes":[{"window":10,"focused":true,"rect":{"x":320,"y":180,"width":984,"height":646},"window_properties":{"class":"com.mitchellh.ghostty.scratchpad"}}]}' \
+    run_restart 0 0 || fail 'restart with focused scratchpad failed'
+grep -Fq 'i3-msg:[class="^com[.]mitchellh[.]ghostty[.]scratchpad$"] move container to workspace "1: code", floating enable, move position 320 px 180 px, focus' "$LOG" ||
+    fail 'visible focused scratchpad was not restored to its workspace and position'
+
+: >"$LOG"
+I3_RESTART_TEST_TREE='{"type":"root","nodes":[{"type":"workspace","name":"2","floating_nodes":[{"window":10,"focused":false,"rect":{"x":100,"y":50,"width":984,"height":646},"window_properties":{"class":"com.mitchellh.ghostty.scratchpad"}}]},{"type":"workspace","name":"5","nodes":[{"id":77,"window":20,"focused":true}]}]}' \
+    run_restart 0 0 || fail 'restart with background-workspace scratchpad failed'
+grep -Fxq 'i3-msg:[class="^com[.]mitchellh[.]ghostty[.]scratchpad$"] move container to workspace "2", floating enable, move position 100 px 50 px' "$LOG" ||
+    fail 'scratchpad on another workspace changed focus or moved workspaces'
+
+: >"$LOG"
+I3_RESTART_TEST_TREE='{"type":"workspace","name":"1","nodes":[{"id":55,"window":20,"focused":true}],"floating_nodes":[{"window":10,"focused":false,"rect":{"x":100,"y":50,"width":984,"height":646},"window_properties":{"class":"com.mitchellh.ghostty.scratchpad"}}]}' \
+    run_restart 0 0 || fail 'restart with unfocused same-workspace scratchpad failed'
+grep -Fxq 'i3-msg:[class="^com[.]mitchellh[.]ghostty[.]scratchpad$"] move container to workspace "1", floating enable, move position 100 px 50 px; [con_id=55] focus' "$LOG" ||
+    fail 'unfocused scratchpad on active workspace did not restore prior container focus'
 
 printf 'PASS: i3 restart validates first and reports one failure notification\n'

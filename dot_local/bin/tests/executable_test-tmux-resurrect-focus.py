@@ -16,10 +16,12 @@ import time
 BIN = Path(__file__).resolve().parent.parent
 SOURCE = BIN / "executable_tmux-resurrect-focus"
 FAST = BIN / "executable_tmux-resurrect-restore-fast"
+AUTOSAVE = BIN / "executable_tmux-resurrect-autosave"
 CONFIG = BIN.parent.parent / "dot_tmux.conf"
 if not SOURCE.exists():
     SOURCE, CONFIG = BIN / "tmux-resurrect-focus", Path.home() / ".tmux.conf"
     FAST = BIN / "tmux-resurrect-restore-fast"
+    AUTOSAVE = BIN / "tmux-resurrect-autosave"
 PLUGIN = Path.home() / ".tmux/plugins/tmux-resurrect/scripts"
 TMUX = shutil.which("tmux")
 SHA256SUM = shutil.which("sha256sum")
@@ -203,6 +205,68 @@ with tempfile.TemporaryDirectory(prefix="resurrect-focus-") as directory:
         subprocess.run([str(entry), str(spaced)], env=env, check=True)
         assert focus() == expected, focus()
         assert log.read_text().splitlines() == [*expected_calls, "call"], log.read_text()
+
+        if FAST.is_file() and SHA256SUM and matches:
+            cfg = root / "xdg/i3"
+            stale = cfg / "resurrect/snapshots/gen.1/meta"
+            stale.mkdir(parents=True)
+            (cfg / "resurrect-meta").mkdir(parents=True)
+            (cfg / "resurrect-meta/snapshot.json").write_text('{"current":"gen.1"}\n')
+            (stale / "labroute.txt").write_text("on\n")
+            os.utime(stale / "labroute.txt", ns=(1_000_000_000, 1_000_000_000))
+
+            sess_gen = cfg / "resurrect-session/snapshots/gen.2"
+            inner = sess_gen / "state/A/snapshots/gen.a/meta"
+            inner.mkdir(parents=True)
+            (sess_gen / "meta/A").mkdir(parents=True)
+            (sess_gen / "meta/session.json").write_text('{"saved":["A"]}\n')
+            (sess_gen / "meta/A/snapshot.json").write_text('{"current":"gen.a"}\n')
+            (cfg / "resurrect-meta-session").mkdir(parents=True)
+            (cfg / "resurrect-meta-session/snapshot.json").write_text('{"current":"gen.2"}\n')
+            route_log = root / "route.log"
+            route_helper = root / "labroute.sh"
+            route_helper.write_text(f"#!/bin/sh\necho on >> {shlex.quote(str(route_log))}\n")
+            route_helper.chmod(0o755)
+            hpc_row = "pane\talpha\t1\t0\t:\t1\thost\t:/tmp\t1\tssh\t:hpc work\n"
+            (saved / "last").write_text((saved / "last").read_text() + hpc_row)
+            route_env = dict(env, XDG_CONFIG_HOME=str(root / "xdg"), I3_RESURRECT_LABROUTE_RESTORE=str(route_helper))
+
+            for state_val, want in (("off", []), ("on", ["on"])):
+                route_log.write_text("")
+                (inner / "labroute.txt").write_text(state_val + "\n")
+                os.utime(inner / "labroute.txt", ns=(2_000_000_000, 2_000_000_000))
+                subprocess.run([TMUX, "-S", str(socket), "kill-server"], env=route_env, capture_output=True)
+                socket = root / f"route-{state_val}.sock"
+                route_env["TMUX"] = f"{socket},0,0"
+                subprocess.run([TMUX, "-S", str(socket), "-f", "/dev/null", "new-session", "-d", "-s", "0", "sleep 300"],
+                               env=route_env, check=True)
+                for opt, val in (("@resurrect-dir", str(saved)), ("@resurrect-processes", "false")):
+                    subprocess.run([TMUX, "-S", str(socket), "set", "-g", opt, val], env=route_env, check=True)
+                subprocess.run([TMUX, "-S", str(socket), "run-shell", fast], env=route_env, check=True)
+                assert route_log.read_text().splitlines() == want, (state_val, route_log.read_text())
+
+            (saved / "last").unlink()
+            (saved / "last").symlink_to("tmux_resurrect_99999999T999999.txt")
+            subprocess.run([TMUX, "-S", str(socket), "kill-server"], env=route_env, capture_output=True)
+            socket = root / "dangling-last.sock"
+            route_env["TMUX"] = f"{socket},0,0"
+            subprocess.run([TMUX, "-S", str(socket), "-f", "/dev/null", "new-session", "-d", "-s", "0", "sleep 300"],
+                           env=route_env, check=True)
+            for opt, val in (("@resurrect-dir", str(saved)), ("@resurrect-processes", "false")):
+                subprocess.run([TMUX, "-S", str(socket), "set", "-g", opt, val], env=route_env, check=True)
+            subprocess.run([TMUX, "-S", str(socket), "run-shell", fast], env=route_env, check=True)
+            assert (saved / "last").is_file(), "dangling last symlink was not repaired"
+
+            if AUTOSAVE.is_file() and shutil.which("zsh"):
+                save_env = dict(route_env, XDG_RUNTIME_DIR=str(root / "runtime"))
+                subprocess.run([TMUX, "-S", str(socket), "set", "-s", "@resurrect-armed", "1"],
+                               env=save_env, check=True)
+                for idx in range(3):
+                    if idx != 1:
+                        subprocess.run([TMUX, "-S", str(socket), "rename-window", "-t", "=alpha:1", f"w-{idx}"],
+                                       env=save_env, check=True)
+                    subprocess.run(["zsh", "-f", str(AUTOSAVE)], env=save_env, check=True)
+                    assert (saved / "last").is_file(), f"real save #{idx + 1} left last dangling"
     finally:
         subprocess.run([TMUX, "-S", str(socket), "kill-server"], env=env, capture_output=True)
 

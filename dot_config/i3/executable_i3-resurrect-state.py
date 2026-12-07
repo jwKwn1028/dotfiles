@@ -785,8 +785,8 @@ def launch_plan(layout, programs, operation, group, slot):
         token = "i3-group-" + uuid.uuid4().hex
         executable = Path(command[0]).name
         if executable == "ghostty":
-            command = [arg for arg in command if not arg.startswith("--x11-instance-name=")]
-            command.append("--x11-instance-name=" + token)
+            command = [arg for arg in command if not arg.startswith(("--x11-instance-name=", "--gtk-single-instance="))]
+            command.extend(["--gtk-single-instance=false", "--x11-instance-name=" + token])
         elif executable == "xterm":
             command = list(command)
             if "-name" in command:

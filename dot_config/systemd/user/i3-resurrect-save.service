@@ -1,5 +1,7 @@
 [Unit]
 Description=Save all i3 groups without driving the browser
+Wants=tmux-resurrect-save.service
+After=tmux-resurrect-save.service
 
 [Service]
 Type=oneshot

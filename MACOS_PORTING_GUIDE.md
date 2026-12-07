@@ -275,7 +275,7 @@ These are normally portable, but must still be rendered and tested on macOS:
 | `dot_config/bat/`, `btop/`, `fastfetch/`, `micro/`, `ranger/`, `rtk/`, `yazi/` | Share after installing each command and checking tool-specific platform options. |
 | `dot_condarc.tmpl`, `private_dot_npmrc.tmpl` | Share the rendered policy, but select platform/architecture-specific runtime installations separately. |
 | `dot_nanorc`, `dot_vimrc`, `dot_visidatarc`, `dot_taskrc` | Share after syntax and command-availability checks; do not infer that a similarly named Homebrew formula provides the same program. |
-| `private_dot_claude/`, `private_dot_codex/` | Share only managed settings; verify Python/status-line interpreters because `modify_` scripts execute on Darwin. Keep MCP, plugins, skills, hooks, auth, and project trust installer-owned and local. |
+| `private_dot_claude/`, `private_dot_codex/`, `private_dot_gemini/` | Share only managed settings; verify Python/status-line interpreters because `modify_` scripts execute on Darwin. Keep MCP, plugins, skills, hooks, auth, and project trust installer-owned and local. |
 | `dot_local/bin/executable_weather` | Share after confirming `curl` and `jq`. |
 | `dot_local/bin/executable_clipcopy` | Share; its `pbcopy` branch is the native macOS path. |
 | `.chezmoiexternal.toml` | Share. The five archives are pure Zsh/Vim plugins pinned to checksummed commits, so they are portable; they only need network access at apply time and a matching checksum, and a mismatch fails the Darwin apply exactly as it fails the Linux one. |

@@ -224,17 +224,18 @@ with a watcher preventing Wine from retiling it.
 
 Single-group profiles use the selected group; override with `--group=B`.
 
-| Profile | Save (release) | Restore | State / metadata |
+| Profile | Save (release) | Restore (release) | State / metadata |
 | --- | --- | --- | --- |
 | Main | `Super+Ctrl+A` | `Super+Ctrl+R` | `resurrect` / `resurrect-meta` |
 | B | `Super+Ctrl+B` | `Super+Ctrl+S` | `resurrect-b` / `resurrect-meta-b` |
 | C | `Super+Ctrl+C` | `Super+Ctrl+T` | `resurrect-c` / `resurrect-meta-c` |
 | All groups | `Super+Ctrl+Y` | `Super+Ctrl+P` | `resurrect-session` / `resurrect-meta-session` |
 
-Autosave runs at shutdown, exit, and every 15 minutes with browser automation
-off. Existing snapshots stay protected until this login saves or restores
-successfully. Restore reports autosave failures, including socket discovery
-errors. Confirmed i3 exit or systemd shutdown skips autosave.
+Autosave runs at shutdown, exit, and every 15 minutes (after tmux's) with
+browser automation off; manual saves also save tmux. Existing snapshots stay
+protected until this login saves or restores successfully. Restore reports
+autosave failures, including socket discovery errors. Confirmed i3 exit or
+systemd shutdown skips autosave.
 
 Snapshots publish atomically; profiles share a display lock. Keep `resurrect*`
 private. Validate with `--check`; recover the prior generation with `restore --previous`.
@@ -257,8 +258,8 @@ holds each browser's last complete capture or unverified fallback URLs.
 
 Free saved slots stay. Collisions use the nearest free slot on the same display,
 then any free slot, else share the original. Only launched windows move. A saved
-`labroute on` runs in the background; `hpc`/`hpcz`, including in restored tmux
-panes, wait for it, and failures notify.
+`labroute on` runs in the background (tmux-only restores too); `hpc`/`hpcz`,
+including in restored tmux panes, wait for it, and failures notify.
 All groups launch before the shared wait for pending windows
 (`I3_RESURRECT_SESSION_WAIT=45`). Switching groups cancels pending launches.
 i3 retries placeholder claims during restore and cleanup afterward.

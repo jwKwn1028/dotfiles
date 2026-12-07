@@ -229,6 +229,7 @@ class SnapshotGroupsTests(unittest.TestCase):
                     launch = programs[0]["group_launch"]
                     self.assertEqual((launch["group"], launch["slot"]), (destination, 4))
                     self.assertIn("--initial-command=echo 14 /tmp/24 https://example.test/34", programs[0]["command"])
+                    self.assertIn("--gtk-single-instance=false", programs[0]["command"])
                     layout = snapshot.read_json(directory / f"workspace_{target}_layout.json")
                     self.assertEqual(layout["nodes"][0]["swallows"], [{"instance": "^never-" + launch["token"] + "$"}])
                     self.assertNotIn("never-", json.dumps(launch["match"]))

@@ -23,11 +23,9 @@ class ClearScreenTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         (self.root / ".zshrc").write_text(f'source "{MODULE}"\nPS1="{PROMPT} "\n')
-        self.socket = f"clear-test-{os.getpid()}"
-        self.addCleanup(self.tmux, "kill-server", check=False)
-
+        self.socket = str(self.root / "tmux.sock")
     def tmux(self, *arguments, check=True):
-        return subprocess.run(["tmux", "-L", self.socket, "-f", "/dev/null", *arguments],
+        return subprocess.run(["tmux", "-S", self.socket, "-f", "/dev/null", *arguments],
                               capture_output=True, text=True, check=check).stdout
 
     def wait_for(self, condition, message):
@@ -46,7 +44,9 @@ class ClearScreenTests(unittest.TestCase):
     def test_ctrl_l_clears_screen_and_scrollback(self):
         for scroll_on_clear in ("off", "on"):
             with self.subTest(scroll_on_clear=scroll_on_clear):
-                self.tmux("kill-server", check=False)
+                self.socket = str(self.root / f"tmux-{scroll_on_clear}.sock")
+                self.addCleanup(subprocess.run, ["tmux", "-S", self.socket, "kill-server"],
+                                capture_output=True, check=False)
                 self.tmux("new-session", "-d", "-s", "t", "-x", "60", "-y", "10",
                           f"env -i PATH={os.environ['PATH']} TERM=tmux-256color "
                           f"HOME={self.root} ZDOTDIR={self.root} zsh -d")

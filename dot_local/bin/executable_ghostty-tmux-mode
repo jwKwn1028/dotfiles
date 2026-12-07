@@ -18,15 +18,11 @@ KEYS = {"on": "m", "off": "n"}
 LOCKS = {XK.XK_Caps_Lock, XK.XK_Num_Lock, XK.XK_Shift_Lock}
 GHOSTTY_CLASS = "com.mitchellh.ghostty"
 
-# TEMP restore-timing log; remove once diagnosed. GHOSTTY_TMUX_MODE_LOG="" disables it.
 log_context = "?"
 
 
 def log(message):
     path = os.environ.get("GHOSTTY_TMUX_MODE_LOG")
-    if path is None:
-        path = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}",
-                            "ghostty-tmux-mode.log")
     if not path:
         return
     try:
@@ -59,7 +55,7 @@ def client_window(pid):
     return 0, False
 
 
-def wait_for_focus(d, root, active, window, pid, timeout=60):
+def wait_for_focus(d, root, active, window, pid, timeout=15):
     began = datetime.datetime.now()
     try:
         fd = os.pidfd_open(pid)

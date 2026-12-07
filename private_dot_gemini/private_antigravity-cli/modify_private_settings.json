@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""Merge the managed Antigravity CLI model setting and keep live keys."""
+
+import json
+import sys
+
+MODEL = "Gemini 4 Carbon (High)"
+
+data = sys.stdin.buffer.read()
+try:
+    raw = data.decode("utf-8")
+    settings = json.loads(raw) if raw.strip() else {}
+    if not isinstance(settings, dict):
+        raise ValueError("not a JSON object")
+except ValueError as exc:
+    print(f"Antigravity settings are invalid; leaving them unchanged: {exc}", file=sys.stderr)
+    sys.stdout.buffer.write(data)
+    raise SystemExit(0)
+
+if settings.get("model") == MODEL:
+    sys.stdout.buffer.write(data)
+else:
+    settings["model"] = MODEL
+    json.dump(settings, sys.stdout, ensure_ascii=False, indent=2)
+    sys.stdout.write("\n")

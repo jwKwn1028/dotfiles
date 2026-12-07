@@ -1,7 +1,48 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2154 # Plugin variables.
+if [[ ${TMUX_RESURRECT_LOCK-} == 1 ]] && command -v zsh >/dev/null 2>&1; then
+    # shellcheck disable=SC2016
+    exec zsh -fc '
+        script=$1; shift
+        lock=${XDG_RUNTIME_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/tmux-resurrect.lock
+        mkdir -p -- "${lock:h}" && : >>"$lock" && zmodload zsh/system || exit 1
+        zsystem flock -t 30 -i 0.05 "$lock" || exit 1
+        TMUX_RESURRECT_LOCK= bash "$script" "$@"
+    ' -- "$0" "$@"
+fi
 CURRENT_DIR="$HOME/.tmux/plugins/tmux-resurrect/scripts"
 restore="$CURRENT_DIR/restore.sh"
+
+repair_last_resurrect_file() {
+    local dir last
+    dir=$(tmux show-option -gqv @resurrect-dir 2>/dev/null)
+    if [[ -z $dir ]]; then
+        if [[ -d $HOME/.tmux/resurrect ]]; then
+            dir="$HOME/.tmux/resurrect"
+        else
+            dir="${XDG_DATA_HOME:-$HOME/.local/share}/tmux/resurrect"
+        fi
+    else
+        dir=${dir/#\~/$HOME}
+        dir=${dir//\$HOME/$HOME}
+        [[ $dir == *'$HOSTNAME'* ]] && dir=${dir//\$HOSTNAME/$(hostname)}
+    fi
+    last="$dir/last"
+    [[ -f $last && -s $last ]] && return 0
+    (
+        LC_ALL=C
+        shopt -s nullglob
+        files=("$dir"/tmux_resurrect_*.txt)
+        for (( i = ${#files[@]} - 1; i >= 0; i-- )); do
+            if [[ -f ${files[i]} && -s ${files[i]} ]] &&
+                grep -q $'^pane\t' "${files[i]}" && grep -q $'^window\t' "${files[i]}"; then
+                ln -sfn -- "${files[i]##*/}" "$last"
+                exit 0
+            fi
+        done
+    )
+}
+repair_last_resurrect_file
 
 # tmux-resurrect cff343c
 if ! (cd "$CURRENT_DIR" && sha256sum --check --status) 2>/dev/null <<'PIN'
@@ -14,7 +55,6 @@ then
     exec "$restore"
 fi
 
-# Load definitions before calling main.
 # shellcheck disable=SC1090
 if ! source <(sed '1,3d; $d' "$restore") || ! declare -F main >/dev/null; then
     exec "$restore"
@@ -127,5 +167,53 @@ restore_window_properties() {
     emit_window_properties restore_window_command | tmux source-file - ||
         emit_window_properties tmux
 }
+
+main_saved=$(last_resurrect_file)
+[ -s "$main_saved" ] || exit 1
+if grep -qE '^pane	.*	:(hpc|hpcz) ' "$main_saved"; then
+    i3_cfg="${XDG_CONFIG_HOME:-$HOME/.config}/i3"
+    labroute_helper="${I3_RESURRECT_LABROUTE_RESTORE:-$i3_cfg/labroute-restore.sh}"
+    if [ -x "$labroute_helper" ] && python3 - "$i3_cfg" <<'PY' 2>/dev/null
+import json, pathlib, sys
+
+def current_gen(state, meta):
+    ptr = meta / "snapshot.json"
+    if not ptr.is_file():
+        return None
+    try:
+        cur = json.loads(ptr.read_text()).get("current", "")
+    except (OSError, ValueError):
+        return None
+    gen = state / "snapshots" / cur
+    return gen if cur and gen.is_dir() else None
+
+cfg = pathlib.Path(sys.argv[1])
+newest = None
+for meta in cfg.glob("resurrect-meta*"):
+    state = cfg / ("resurrect" + meta.name.removeprefix("resurrect-meta"))
+    gen = current_gen(state, meta)
+    if gen is None:
+        continue
+    session = gen / "meta/session.json"
+    if session.is_file():
+        try:
+            groups = json.loads(session.read_text()).get("saved", [])
+        except (OSError, ValueError):
+            groups = []
+        candidates = [inner / "meta/labroute.txt" for g in groups
+                      if (inner := current_gen(gen / "state" / g, gen / "meta" / g))]
+    else:
+        candidates = [gen / "meta/labroute.txt"]
+    for f in candidates:
+        if f.is_file():
+            stamp = f.stat().st_mtime_ns
+            if newest is None or stamp > newest[0]:
+                newest = (stamp, f)
+sys.exit(0 if newest and newest[1].read_text().splitlines()[:1] == ["on"] else 1)
+PY
+    then
+        bash "$labroute_helper" >/dev/null 2>&1 || true
+    fi
+fi
 
 main

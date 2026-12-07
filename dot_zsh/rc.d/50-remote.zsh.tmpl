@@ -871,7 +871,18 @@ hpcz() {
     return 1
   fi
 
-  ssh -t "$base" "$zmx attach $1"
+  {
+    ssh -S none -o ConnectTimeout=8 -o ConnectionAttempts=1 -t "$base" "$zmx attach $1"
+    rc=$?
+  } always {
+    _hpc_local_bar
+  }
+  if (( rc == 255 )); then
+    print -u2 -- 'hpcz: SSH connection to the remote host failed'
+  elif (( rc != 0 && rc != 1 && rc != 127 )); then
+    print -u2 -- "hpcz: remote attach failed for zmx session '$1' (status $rc)"
+  fi
+  return $rc
 }
 
 hpcz-detach() {

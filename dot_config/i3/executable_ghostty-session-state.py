@@ -44,9 +44,10 @@ def process_table():
         table[int(name)] = {
             "comm": stat[start + 1 : end],
             "ppid": int(fields[1]),
+            "start": int(fields[19]) if len(fields) > 19 and fields[19].isdigit() else 0,
             "children": [],
         }
-    for pid in sorted(table):
+    for pid in sorted(table, key=lambda pid: (table[pid]["start"], pid)):
         parent = table.get(table[pid]["ppid"])
         if parent is not None:
             parent["children"].append(pid)
@@ -97,7 +98,7 @@ def attached_session(table, root, clients):
         pid = pending.pop()
         subtree.append(pid)
         pending.extend(table[pid]["children"])
-    for pid in sorted(subtree):
+    for pid in sorted(subtree, key=lambda pid: (table[pid]["start"], pid)):
         comm = table[pid]["comm"]
         if comm.startswith("tmux") and pid in clients:
             return {"kind": "local-tmux", "name": clients[pid]}
@@ -116,7 +117,7 @@ def attached_session(table, root, clients):
 
 def surfaces_by_window(table):
     windows = {}
-    for pid in sorted(table):
+    for pid in sorted(table, key=lambda pid: (table[pid]["start"], pid)):
         if table[pid]["comm"] != "ghostty":
             continue
         for root in table[pid]["children"]:

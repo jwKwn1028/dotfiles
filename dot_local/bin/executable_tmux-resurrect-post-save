@@ -17,6 +17,9 @@ import sys
 SHELLS = {"sh", "dash", "bash", "zsh", "fish", "ksh"}
 CLAUDE = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 CODEX = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+AGY = Path(os.environ.get("ANTIGRAVITY_CLI_DIR") or Path.home() / ".gemini/antigravity-cli")
+AGY_SUBCOMMANDS = {"acp", "agent", "agents", "changelog", "conversations", "help", "install",
+                   "mcp", "mic-serve", "models", "plugin", "plugins", "remote-control", "update", "usage"}
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 REWRITES = (
     (re.compile(r"^ssh .*tmux attach-session -t =([A-Za-z0-9_-]+)$"), r"hpc \1"),
@@ -88,14 +91,27 @@ def command(pid, args):
     return " ".join(shlex.quote(word) for word in words)
 
 
-def codex_session(pid, title):
+def descendants(root, children):
+    seen, queue = [], [root]
+    while queue:
+        pid = queue.pop(0)
+        if pid in seen:
+            continue
+        seen.append(pid)
+        queue.extend(sorted(children.get(pid, [])))
+    return seen
+
+
+def codex_session(pid, title, children):
     """The chat whose session log this process holds open."""
     sessions, attached = set(), False
     directory = (CODEX / "sessions").resolve()
-    try:
-        descriptors = list(Path(f"/proc/{pid}/fd").iterdir())
-    except OSError:
-        descriptors = []
+    descriptors = []
+    for proc in descendants(pid, children):
+        try:
+            descriptors.extend(Path(f"/proc/{proc}/fd").iterdir())
+        except OSError:
+            continue
     for descriptor in descriptors:
         try:
             path = Path(os.readlink(descriptor)).resolve()
@@ -144,23 +160,90 @@ def codex_named(pid, title):
             and row[2] == cwd and (not project or os.path.basename(row[2]) == project)}
 
 
-def agent(name, pid, title):
+def agy_session(pid, args, children):
+    words = iter(args[1:])
+    first_pos = None
+    for word in words:
+        if word in ("-p", "--print", "--prompt") or word.startswith(("--print=", "--prompt=")):
+            return ""
+        if word in ("--model", "--effort", "--mode", "--agent", "--add-dir", "--conversation",
+                    "-r", "--resume", "-i", "--prompt-interactive", "--output-format",
+                    "--input-format", "--json-schema", "--print-timeout", "--project",
+                    "--log-file", "--settings"):
+            next(words, None)
+            continue
+        if not word.startswith("-") and first_pos is None:
+            first_pos = word
+            if first_pos in AGY_SUBCOMMANDS:
+                return ""
+    conv_dir = (AGY / "conversations").resolve()
+    user_sessions, untyped, attached = {}, set(), False
+    for proc in descendants(pid, children):
+        try:
+            descriptors = list(Path(f"/proc/{proc}/fd").iterdir())
+        except OSError:
+            continue
+        for descriptor in descriptors:
+            try:
+                path = Path(os.readlink(descriptor)).resolve()
+                if not (path.is_relative_to(conv_dir) and path.suffix == ".db" and UUID.fullmatch(path.stem)):
+                    continue
+                cid = path.stem
+                attached = True
+                transcript = AGY / "brain" / cid / ".system_generated/logs/transcript.jsonl"
+                if transcript.is_file():
+                    with transcript.open() as stream:
+                        record = json.loads(stream.readline(1024 * 1024))
+                    if isinstance(record, dict) and record.get("source") == "USER_EXPLICIT":
+                        wal = path.with_name(path.name + "-wal")
+                        mtime = max(p.stat().st_mtime_ns for p in (path, wal, transcript) if p.exists())
+                        user_sessions[cid] = max(user_sessions.get(cid, 0), mtime)
+                else:
+                    untyped.add(cid)
+            except (OSError, ValueError):
+                continue
+    if len(user_sessions) == 1:
+        return "agy --resume " + next(iter(user_sessions))
+    if len(user_sessions) > 1:
+        ranked = sorted(user_sessions.items(), key=lambda item: item[1], reverse=True)
+        return "agy --resume " + ranked[0][0] if ranked[0][1] > ranked[1][1] else ""
+    if not attached:
+        return "agy"
+    return "agy --resume " + next(iter(untyped)) if len(untyped) == 1 else ""
+
+
+def agent_name(args):
+    base = os.path.basename(args[0])
+    if base in ("claude", "codex", "agy"):
+        return base
+    if base in ("node", "nodejs") and len(args) > 1:
+        script = os.path.basename(args[1]).removesuffix(".js")
+        if script in ("claude", "codex"):
+            return script
+    return ""
+
+
+def agent(name, pid, args, title, children):
     """Resume an interactive agent's chat; "" restores nothing, so no prompt reruns."""
     if name == "codex":
-        session = codex_session(pid, title)
+        session = codex_session(pid, title, children)
         return "codex resume " + session if session else ""
-    try:
-        record = json.loads((CLAUDE / "sessions" / f"{pid}.json").read_text())
-        with open(f"/proc/{pid}/stat") as stat:
-            started = stat.read().rsplit(")", 1)[1].split()[19]
-    except (OSError, ValueError, IndexError):
-        return ""
-    if record.get("kind") != "interactive" or str(record.get("procStart")) != started:
-        return ""
-    session = str(record.get("sessionId", ""))
-    if UUID.fullmatch(session) and any(CLAUDE.glob(f"projects/*/{session}.jsonl")):
-        return "claude --resume " + session
-    return "claude"
+    if name == "agy":
+        return agy_session(pid, args, children)
+    for proc in descendants(pid, children):
+        try:
+            record = json.loads((CLAUDE / "sessions" / f"{proc}.json").read_text())
+            with open(f"/proc/{proc}/stat") as stat:
+                started = stat.read().rsplit(")", 1)[1].split()[19]
+        except (OSError, ValueError, IndexError):
+            continue
+        if record.get("kind") != "interactive" or str(record.get("procStart")) != started:
+            return ""
+        session = str(record.get("sessionId", ""))
+        if UUID.fullmatch(session) and any(CLAUDE.glob(f"projects/*/{session}.jsonl")):
+            return "claude --resume " + session
+        return "claude"
+    return ""
 
 
 def choose(root, argv, children, listed, title=""):
@@ -172,8 +255,9 @@ def choose(root, argv, children, listed, title=""):
         args = argv.get(pid)
         if not args:
             continue
-        if os.path.basename(args[0]) in ("claude", "codex"):
-            return agent(os.path.basename(args[0]), pid, title), None
+        found_agent = agent_name(args)
+        if found_agent:
+            return agent(found_agent, pid, args, title, children), None
         text = command(pid, args)
         on_list = any(match(text) for match in listed)
         if direct is None:
@@ -261,6 +345,9 @@ def main():
     def clean(text):
         return text.replace("\\", "\\\\").replace("\t", " ").replace("\n", " ")
 
+    def clean_cmd(text):
+        return text.replace("\t", " ").replace("\n", " ").rstrip("\\")
+
     lines = []
     with open(path) as saved:
         for line in saved:
@@ -283,7 +370,7 @@ def main():
                             pass
                 line = "\t".join([*fields[:6], clean(pane["pane_title"]) or host,
                                   ":" + clean(pane["pane_current_path"]), pane["pane_active"],
-                                  clean(pane["pane_current_command"]) or "?", ":" + clean(full)]) + "\n"
+                                  clean(pane["pane_current_command"]) or "?", ":" + clean_cmd(full)]) + "\n"
             lines.append(line)
     temporary = f"{path}.tmp"
     with open(temporary, "w") as rewritten:

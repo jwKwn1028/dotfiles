@@ -282,12 +282,13 @@ class ProvisioningContractTests(unittest.TestCase):
         expected = {
             "private_dot_claude": ["modify_private_settings.json"],
             "private_dot_codex": ["modify_private_config.toml"],
+            "private_dot_gemini": ["private_antigravity-cli/modify_private_settings.json"],
         }
 
         for directory, allowed_files in expected.items():
             with self.subTest(directory=directory):
                 actual_files = sorted(
-                    str(path.relative_to(source_root / directory))
+                    path.relative_to(source_root / directory).as_posix()
                     for path in (source_root / directory).rglob("*")
                     if path.is_file()
                 )
@@ -296,10 +297,17 @@ class ProvisioningContractTests(unittest.TestCase):
         gitignore = (source_root / ".gitignore").read_text(encoding="utf-8")
         self.assertIn("!private_dot_claude/modify_private_settings.json", gitignore)
         self.assertIn("!private_dot_codex/modify_private_config.toml", gitignore)
+        self.assertIn("!private_dot_gemini/private_antigravity-cli/", gitignore)
+        self.assertIn(
+            "!private_dot_gemini/private_antigravity-cli/modify_private_settings.json",
+            gitignore,
+        )
 
         chezmoiignore = (source_root / ".chezmoiignore").read_text(encoding="utf-8")
         self.assertIn("!.claude/settings.json", chezmoiignore)
         self.assertIn("!.codex/config.toml", chezmoiignore)
+        self.assertIn("!.gemini/antigravity-cli", chezmoiignore)
+        self.assertIn("!.gemini/antigravity-cli/settings.json", chezmoiignore)
 
 
 if __name__ == "__main__":

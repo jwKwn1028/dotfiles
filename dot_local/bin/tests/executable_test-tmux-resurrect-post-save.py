@@ -17,8 +17,8 @@ BIN_DIR = Path(__file__).resolve().parent.parent
 SCRIPT = BIN_DIR / "executable_tmux-resurrect-post-save"
 if not SCRIPT.exists():
     SCRIPT = BIN_DIR / "tmux-resurrect-post-save"
-PROCESSES = 'btop "fastfetch->ff" hx hpc hpcz micro fancy-cat fancy-cat-open hxp-resume sysmon claude codex "yazi->y" "~^ssh [-A-Za-z0-9_.@:=/ ]+$"'
-CHAT, THREAD = str(uuid.uuid4()), str(uuid.uuid4())
+PROCESSES = 'btop "fastfetch->ff" hx hpc hpcz micro fancy-cat fancy-cat-open hxp-resume sysmon claude codex agy "yazi->y" "~^ssh [-A-Za-z0-9_.@:=/ ]+$"'
+CHAT, THREAD, AGY_CHAT, AGY_SUB = (str(uuid.uuid4()) for _ in range(4))
 LIVE, EXEC, OTHER = (str(uuid.uuid4()) for _ in range(3))
 
 if not shutil.which("tmux") or not shutil.which("zsh"):
@@ -33,8 +33,8 @@ with tempfile.TemporaryDirectory(prefix="resurrect-post-save-") as directory:
     socket_path = root / "tmux.sock"
     env = {key: value for key, value in os.environ.items() if key != "TMUX_PANE"}
     env["TMUX"] = f"{socket_path},0,0"
-    claude, codex = root / "claude", root / "codex"
-    env.update(CLAUDE_CONFIG_DIR=str(claude), CODEX_HOME=str(codex))
+    claude, codex, agy = root / "claude", root / "codex", root / "agy"
+    env.update(CLAUDE_CONFIG_DIR=str(claude), CODEX_HOME=str(codex), ANTIGRAVITY_CLI_DIR=str(agy))
     # hxp-sessions comes from the hxp repository; this stand-in lists sessions.tsv.
     (root / "bin").mkdir()
     (root / "bin/hxp-sessions").write_text(f"#!/bin/sh\ncat {shlex.quote(str(root / 'sessions.tsv'))}\n")
@@ -62,6 +62,14 @@ with tempfile.TemporaryDirectory(prefix="resurrect-post-save-") as directory:
     for thread, kind in ((LIVE, "cli"), (EXEC, "exec"), (OTHER, "cli")):
         logs[thread] = codex / f"sessions/2026/01/01/rollout-2026-01-01T00-00-00-{thread}.jsonl"
         logs[thread].write_text(json.dumps(dict(type="session_meta", payload=dict(id=thread, source=kind))) + "\n")
+    (agy / "conversations").mkdir(parents=True)
+    for cid, src in ((AGY_CHAT, "USER_EXPLICIT"), (AGY_SUB, "SYSTEM")):
+        (agy / f"conversations/{cid}.db").write_text("")
+        tdir = agy / "brain" / cid / ".system_generated/logs"
+        tdir.mkdir(parents=True)
+        (tdir / "transcript.jsonl").write_text(json.dumps(dict(step_index=0, source=src)) + "\n")
+    codex_js = root / "bin/codex.js"
+    codex_js.write_text("import subprocess, sys, time\np = subprocess.Popen(['python3', '-c', 'import sys,time; f=open(sys.argv[1]); time.sleep(300)', sys.argv[1]])\ntime.sleep(300)\n")
 
     def tmux(*args):
         return subprocess.run(["tmux", "-S", str(socket_path), *args], env=env,
@@ -101,10 +109,15 @@ with tempfile.TemporaryDirectory(prefix="resurrect-post-save-") as directory:
         "20": f"cd {named} && ARGV0=codex sleep 308",
         # fastfetch overwrites its argv, so it saves as plain fastfetch.
         "21": "ARGV0=fastfetch sleep 309",
+        "22": f"ARGV0=node python3 {shlex.quote(str(codex_js))} {shlex.quote(str(logs[LIVE]))}",
+        "23": "ARGV0=agy python3 -c 'import sys,time; fs=[open(p) for p in sys.argv[1:]]; time.sleep(300)' " +
+              shlex.join([str(agy / f"conversations/{AGY_CHAT}.db"), str(agy / f"conversations/{AGY_SUB}.db")]),
+        "24": "ARGV0=agy python3 -c 'import time; time.sleep(300)' -p 'one shot'",
+        "25": "ARGV0=agy sleep 311",
     }
     expected = {
         "0": f"fancy-cat-open --wait-for-client -f {docs}/doc.pdf",
-        "1": "sysmon 2",
+        "1": r"printf 'a\nb'",
         "2": "node -fc 'tail -f /dev/null; :'",
         "3": "hpc work",
         "4": f"claude --resume {CHAT}",
@@ -126,6 +139,10 @@ with tempfile.TemporaryDirectory(prefix="resurrect-post-save-") as directory:
         "19": f"codex resume {NAMED}",
         "20": "",
         "21": "fastfetch",
+        "22": f"codex resume {LIVE}",
+        "23": f"agy --resume {AGY_CHAT}",
+        "24": "",
+        "25": "agy",
         # Editor index changed while hxp-resume waited.
         "12": "",
         "12/1": "",
@@ -135,7 +152,7 @@ with tempfile.TemporaryDirectory(prefix="resurrect-post-save-") as directory:
         tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "120", "-y", "30", "--", "zsh", "-f")
         tmux("set", "-g", "@resurrect-processes", PROCESSES)
         (root / "fancy-cat-open").write_text("sleep 300\n")
-        for window in [*"12345678", "11", "13", "14", "15", "16", "17", "18", "19", "20", "21"]:
+        for window in [*"12345678", "11", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25"]:
             tmux("new-window", "-d", "-t", f"t:{window}", "--", "zsh", "-f")
         for window, command in keys.items():
             tmux("send-keys", "-t", f"t:{window}", command, "Enter")
@@ -149,7 +166,7 @@ with tempfile.TemporaryDirectory(prefix="resurrect-post-save-") as directory:
         tmux("select-pane", "-t", "t:18", "-T", f"{SHARED}... | Chat title")
         tmux("select-pane", "-t", "t:19", "-T", "Unique chat | named")
         tmux("select-pane", "-t", "t:20", "-T", "Twin chat | named")
-        tmux("set", "-p", "-t", "t:1", "@resurrect-command", "sysmon 2")
+        tmux("set", "-p", "-t", "t:1", "@resurrect-command", r"printf 'a\nb'")
         # A live hxp session here (9), and one hxp-sessions reports for another server (10).
         sessions = []
         for window, server in (("9", socket_path), ("10", root / "other.sock")):

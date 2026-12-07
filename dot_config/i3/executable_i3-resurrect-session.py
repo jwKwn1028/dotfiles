@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import socket
@@ -172,6 +173,31 @@ class Session:
             raise GroupError(f"Group {group}: {(error or output).strip() or 'snapshot operation failed'}")
         return output.strip()
 
+    def save_tmux(self):
+        if os.environ.get("I3_RESURRECT_SAVE_TMUX") == "0":
+            return
+        autosave = Path.home() / ".local/bin/tmux-resurrect-autosave"
+        if autosave.is_file() and os.access(autosave, os.X_OK):
+            env = {k: v for k, v in os.environ.items() if k != "TMUX"}
+            try:
+                subprocess.run([str(autosave)], env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            return
+        script = Path.home() / ".tmux/plugins/tmux-resurrect/scripts/save.sh"
+        if not script.is_file() or not shutil.which("tmux"):
+            return
+        try:
+            if subprocess.run(["tmux", "-L", "default", "has-session"],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=2).returncode == 0:
+                subprocess.run(["tmux", "-L", "default", "run-shell", f"{shlex.quote(str(script))} quiet"],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
     def save(self, check=False, *, automatic=False):
         if check:
             self.child("save", self.state, self.meta, next(iter(self.groups)), check=True)
@@ -205,6 +231,8 @@ class Session:
                 (meta / "session.json").write_text(json.dumps(dict(version=1, groups=self.groups, saved=saved, view=view)) + "\n")
                 warning = snapshot.publish(self.state, self.meta, staging.name)
                 self.arm()
+                if not automatic:
+                    self.save_tmux()
             finally:
                 pointer = self.meta / "snapshot.json"
                 published = snapshot.read_json(pointer).get("current") if pointer.exists() else None

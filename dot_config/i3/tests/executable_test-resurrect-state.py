@@ -161,7 +161,8 @@ class RestoreTests(unittest.TestCase):
                         I3_RESURRECT_GROUP_HELPER=str(ROOT / "tests/resurrect_group_fixture.py"),
                         I3_RESURRECT_PROC_ROOT=str(self.root / "proc"),
                         I3_RESURRECT_STATE_DIR=str(self.state), I3_RESURRECT_META_DIR=str(self.meta),
-                        I3_RESURRECT_TMUX_RESTORE="", I3_RESURRECT_KILL_POLL_INTERVAL="0",
+                        I3_RESURRECT_TMUX_RESTORE="", I3_RESURRECT_SAVE_TMUX="0",
+                        I3_RESURRECT_KILL_POLL_INTERVAL="0",
                         I3_RESURRECT_KILL_WAIT_ATTEMPTS="1", I3_RESURRECT_WAIT_ATTEMPTS="1",
                         I3_RESURRECT_POLL_INTERVAL="0", ZEN_LIVE_URL_CAPTURE="0",
                         TAILSCALE_REMOTE_MODE_FILE=str(self.root / "route-off"))

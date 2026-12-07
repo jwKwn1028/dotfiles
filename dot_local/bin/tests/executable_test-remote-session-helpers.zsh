@@ -161,6 +161,22 @@ ssh() {
     esac
   fi
 
+  if [[ $remote_command == *'zmx attach'* ]]; then
+    [[ $# == 9 && $1 == -S && $2 == none &&
+      $3 == -o && $4 == ConnectTimeout=8 &&
+      $5 == -o && $6 == ConnectionAttempts=1 && $7 == -t ]] ||
+      fail "unexpected hpcz ssh arguments: ${(j: :)argv}"
+
+    case $SSH_MODE in
+      success) return 0 ;;
+      unreachable)
+        print -u2 -- 'ssh: connect to host test.invalid port 22: Connection timed out'
+        return 255 ;;
+      attach-failed) return 23 ;;
+      *) fail "unknown hpcz ssh test mode: $SSH_MODE" ;;
+    esac
+  fi
+
   [[ $1 == -t && $# == 3 ]] || fail "unexpected ssh arguments"
 }
 
@@ -275,6 +291,11 @@ SSH_MODE=success
 expect_failure 'hpcz missing name' 1 'hpcz: no zmx session named list' hpcz list
 expect_failure 'hpcz wrong session kind' 1 'hpcz: no zmx session named dev' hpcz dev
 expect_ssh_command 'hpcz existing session' '~/.local/bin/zmx attach shell' hpcz shell
+SSH_MODE=unreachable
+expect_failure 'hpcz unreachable host' 255 'hpcz: SSH connection to the remote host failed' hpcz shell
+SSH_MODE=attach-failed
+expect_failure 'hpcz attach failure' 23 "hpcz: remote attach failed for zmx session 'shell' (status 23)" hpcz shell
+SSH_MODE=success
 
 expect_failure 'hpcz-detach missing argument' 2 'usage: hpcz-detach <session-name>' hpcz-detach
 expect_failure 'hpcz-detach invalid name' 2 'usage: hpcz-detach <session-name>' hpcz-detach 'bad/name'

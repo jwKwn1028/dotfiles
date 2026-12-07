@@ -272,6 +272,11 @@ def launch_args(args, cwd):
     return options, known
 
 
+def autosave_active():
+    value = tmux("show-options", "-sqv", "@resurrect-autosave").strip()
+    return value.isdigit() and int(value) > time.time()
+
+
 def snapshot(pane, pid, args, launch_cwd):
     cwd = os.readlink(f"/proc/{pid}/cwd")
     launch = launch_args(args, launch_cwd)
@@ -287,7 +292,11 @@ def snapshot(pane, pid, args, launch_cwd):
         width = int(tmux("display-message", "-p", "-t", pane, "#{pane_width}"))
         clipped = not shown or any(view[0] is None for view in shown) and cut_short(rows)
         overflow, bar = bar_overflows(rows, width), rows[0].rstrip() if rows else ""
-        if clipped or overflow:
+        live_visible = (
+            autosave_active()
+            and tmux("display-message", "-p", "-t", pane, "#{&&:#{session_attached},#{window_active}}").strip() == "1"
+        )
+        if (clipped or overflow) and not live_visible:
             # Widen to show clipped paths and hidden tabs rather than guess.
             columns = max((len(row) for row in lines), default=1)
             width = widen(min(8192, max(1024, columns * 512 if clipped else width * 8)))

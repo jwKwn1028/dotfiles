@@ -4,26 +4,39 @@
 session=${1-}
 lock=${XDG_RUNTIME_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/tmux-resurrect.lock
 mkdir -p -- "${lock:h}" && : >>"$lock" && zmodload zsh/system || exit 1
-# fcntl locks stay in this process.
 if ! zsystem flock -t 0 "$lock" 2>/dev/null; then
   print -u2 'ta: waiting for the tmux restore...'
   zsystem flock -t 30 -i 0.02 "$lock" || { print -u2 'ta: a tmux restore is still running'; exit 1 }
 fi
-tmux has-session 2>/dev/null && exit 0
 
-# Keep launch and window IDs out of the server environment.
+boot=
+if tmux has-session 2>/dev/null; then
+  if [[ -n $session ]]; then
+    tmux has-session -t "=$session" 2>/dev/null && exit 0
+  fi
+  armed=$(tmux show -sqv @resurrect-armed 2>/dev/null) || exit 0
+  [[ -n $armed ]] && exit 0
+else
+  boot=1
+fi
+
 unset -m 'I3_RESURRECT_*'
 unset I3_GROUP_LAUNCH DESKTOP_STARTUP_ID WINDOWID GHOSTTY_SURFACE_ID
 typeset -U path
-path+=("$HOME/.local/bin")  # Helpers used by tmux hooks.
+path+=("$HOME/.local/bin")
 
 print -u2 'ta: restoring tmux sessions...'
-tmux new-session -d -s 0 || exit 1
+if [[ -n $boot ]]; then
+  tmux new-session -d -s 0 || exit 1
+fi
 restore="$HOME/.local/bin/tmux-resurrect-restore-fast"
 [[ -x $restore ]] || restore="$HOME/.tmux/plugins/tmux-resurrect/scripts/restore.sh"
 tmux run-shell "${(q)restore}" && exit 0
 if [[ -n $session ]]; then
-  tmux has-session -t "=$session"
+  tmux has-session -t "=$session" && exit 0
 else
-  tmux has-session
+  [[ -n $boot ]] && tmux kill-session -t '=0' 2>/dev/null
+  tmux has-session && exit 0
 fi
+[[ -n $boot ]] && tmux kill-session -t '=0' 2>/dev/null
+exit 1

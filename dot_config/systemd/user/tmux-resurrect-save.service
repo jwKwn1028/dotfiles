@@ -4,5 +4,7 @@ Description=Save tmux sessions with tmux-resurrect
 [Service]
 Type=oneshot
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=TMUX_RESURRECT_TIMER=1
+ExecCondition=/bin/sh -c '[ "$$(systemctl is-system-running)" != stopping ] && [ "$$(systemctl --user is-system-running)" != stopping ]'
 ExecStart=%h/.local/bin/tmux-resurrect-autosave
 Nice=10

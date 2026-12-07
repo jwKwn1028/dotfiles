@@ -29,7 +29,7 @@ ex() {
 
 # so/zo prefer Sioyek/Zathura. A successful interactive picker closes its shell.
 _zsh_close_after_open_pick() {
-  [[ -o interactive ]] && exit 0
+  [[ -o interactive && -z ${TMUX-}${SSH_CONNECTION-}${GHOSTTY_SCRATCHPAD-} ]] && exit 0
   return 0
 }
 
@@ -179,7 +179,7 @@ thunar() {
     command thunar "${@:-$PWD}" >/dev/null 2>&1 &!
     return 0
   done
-  if (( $# == 0 )) && [[ -o interactive && $TERM_PROGRAM == ghostty && -z $TMUX ]]; then
+  if (( $# == 0 )) && [[ -o interactive && $TERM_PROGRAM == ghostty && -z ${TMUX-}${GHOSTTY_SCRATCHPAD-} ]]; then
     # Start Thunar first so a failure keeps the shell; the window opens after.
     command dbus-send --session --print-reply --dest=org.freedesktop.DBus \
       /org/freedesktop/DBus org.freedesktop.DBus.StartServiceByName \
