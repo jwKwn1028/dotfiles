@@ -89,6 +89,19 @@ elif tool == "i3-resurrect":
         if os.environ.get("CHANGE_TREE"):
             tree["nodes"][0]["nodes"][0]["window"] += 1
             tree_path.write_text(json.dumps(tree))
+        if os.environ.get("TRANSIENT_WINDOW"):
+            # Save a popup on the first pass and close it on the second.
+            if not (root / "transient").exists():
+                (root / "transient").touch()
+                next(node for node in tree["nodes"] if node["name"] == workspace)["nodes"].append(
+                    dict(id=999, window=999, window_properties={"class": "Popup"}))
+                path = directory / f"workspace_{workspace}_programs.json"
+                path.write_text(json.dumps(json.loads(path.read_text()) +
+                                           [dict(command=["popup"], working_directory="/tmp")]))
+            else:
+                for node in tree["nodes"]:
+                    node["nodes"] = [child for child in node.get("nodes", []) if child.get("window") != 999]
+            tree_path.write_text(json.dumps(tree))
         if os.environ.get("CHANGE_TITLE"):
             tree["nodes"][0]["nodes"][0]["window_properties"]["title"] = "changed"
             tree_path.write_text(json.dumps(tree))
@@ -388,6 +401,14 @@ class RestoreTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("windows changed", result.stderr)
         self.assertIn("windows changed", self.notifications())
+        self.assertFalse((self.meta / "snapshot.json").exists())
+
+    def test_window_that_opens_and_closes_during_save_aborts_save(self):
+        self.live_tree(2)
+        self.profile(2)
+        result = self.run_script("save", TRANSIENT_WINDOW="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("windows changed during save: 1", result.stderr)
         self.assertFalse((self.meta / "snapshot.json").exists())
 
     def test_title_changes_do_not_abort_save(self):

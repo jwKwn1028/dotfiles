@@ -71,6 +71,7 @@ snap/firefox/common/.mozilla/firefox/
 .config/systemd/user/i3-resurrect-save.service
 .config/systemd/user/i3-resurrect-save.timer
 .local/bin/tmux-resurrect-autosave
+.local/bin/tmux-resurrect-save-fast
 .local/bin/tmux-resurrect-post-save
 .local/bin/tmux-resurrect-focus
 .local/bin/tmux-resurrect-helix

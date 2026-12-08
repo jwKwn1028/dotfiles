@@ -135,16 +135,18 @@ def run(dual=False):
                     existing[title] = (con.id, con.workspace().num,
                                        (con.rect.x, con.rect.y, con.rect.width, con.rect.height))
             session_command("restore")
+            # Use the nearest free slot on the same display, preferring lower slots on a tie.
+            moved = {"A": 3, "B": 5, "C": 8}
             for group in slots:
-                assert window("session-" + group).workspace().num == rpc("status")["groups"][group] * 10 + 2
+                assert window("session-" + group).workspace().num == rpc("status")["groups"][group] * 10 + moved[group]
             for title, (con_id, num, rect) in existing.items():
                 con = window(title)
                 assert (con.id, con.workspace().num) == (con_id, num)
                 assert (con.rect.x, con.rect.y, con.rect.width, con.rect.height) == rect
-            assert rpc("status")["selected"] == "B" and uniform(1) and focused_number() == 12
+            assert rpc("status")["selected"] == "B" and uniform(1) and focused_number() == 10 + moved["B"]
             for group in slots:
                 rpc("select", group=group)
-                assert focused_number() == rpc("status")["groups"][group] * 10 + 2
+                assert focused_number() == rpc("status")["groups"][group] * 10 + moved[group]
             assert before == {path: path.read_bytes() for path in generation.rglob("*") if path.is_file()}
             print(f"PASS {'dual' if dual else 'single'}: all-groups restore uses empty slots, preserves existing windows and geometry, maps views/focus", flush=True)
 
@@ -165,7 +167,8 @@ def run(dual=False):
             rpc("select", group="C")
             output, error = process.communicate(timeout=15)
             assert process.returncode != 0, output + error
-            wait(lambda: window("session-late") and window("session-late").workspace().num == 1)
+            # The late window still lands in its saved slot.
+            wait(lambda: window("session-late") and window("session-late").workspace().num == 4)
             assert not window("session-B") and not window("session-C")
             assert rpc("status")["selected"] == "C" and uniform(2)
             assert json.loads((meta / "last-restore.json").read_text())["cancelled"]
@@ -322,6 +325,28 @@ def run(dual=False):
         assert rpc("status")["selected"] == "C" and uniform(2)
         assert not any(node.ipc_data.get("swallows") and any(mark.startswith("_group_") for mark in node.marks) for node in i3.get_tree().descendants())
         print(f"PASS {'dual' if dual else 'single'}: cancellation, late arrivals, retained foreground", flush=True)
+
+        # A direct kill can crash i3. Check native placeholder retirement.
+        i3.command("shmlog on")
+        placeholder_path = directory / "placeholder-layout.json"
+        placeholder_path.write_text(json.dumps(dict(type="con", swallows=[
+            dict(instance="^never-i3-group-" + uuid.uuid4().hex + "$")])))
+        i3.command(f'workspace --no-auto-back-and-forth "7"; append_layout {placeholder_path}')
+
+        def placeholders():  # Dock areas also have swallow rules.
+            return [node for node in i3.get_tree().descendants()
+                    if node.type == "con" and node.window and node.ipc_data.get("swallows")]
+
+        [placeholder] = placeholders()
+        rpc("select", group="A")
+        rpc("kill-begin")
+        rpc("kill", value=7)
+        wait(lambda: not placeholders())
+        log = subprocess.run(["i3-dump-log"], env=environment, capture_output=True, text=True).stdout
+        window_id = f"0x{placeholder.window:08x}"
+        assert f"placeholder window {window_id} destroyed" in log, "i3 did not retire the placeholder itself"
+        assert f"Killing specific window {window_id}" not in log and f"owns window {window_id}" not in log
+        print(f"PASS {'dual' if dual else 'single'}: a slot kill retires placeholders through i3", flush=True)
 
         rpc("select", group="A")
         rpc("kill-begin")

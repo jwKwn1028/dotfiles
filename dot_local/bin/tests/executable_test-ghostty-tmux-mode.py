@@ -18,11 +18,16 @@ GLOBALS = main.__globals__
 
 
 class FakeDisplay:
-    def __init__(self, held=(), focus=(42, 42)):
+    def __init__(self, held=(), focus=(42, 42), wm_class=("i3-group-1", "com.mitchellh.ghostty")):
         self.held = iter(held)
         self.focus = iter(focus)
+        self.wm_class = wm_class
         self.reads = 0
         self.root = SimpleNamespace(get_full_property=lambda *_: SimpleNamespace(value=[next(self.focus)]))
+
+    def create_resource_object(self, kind, _):
+        assert kind == "window"
+        return SimpleNamespace(get_wm_class=lambda: self.wm_class)
 
     def has_extension(self, _):
         return True
@@ -54,16 +59,16 @@ class FakeDisplay:
 
 
 class GhosttyModeTests(unittest.TestCase):
-    def invoke(self, display, *, grabbed=False, clock=None):
+    def invoke(self, display, *, argv=("on",), grabbed=False, clock=None, extra=None):
         self.input = Mock()
         self.sleep = Mock(side_effect=lambda _: self.input.assert_not_called())
         guard = Mock(return_value=grabbed)
         clock = clock or Mock(return_value=0)
+        patches = dict(keyboard_grabbed=guard, time=SimpleNamespace(monotonic=clock, sleep=self.sleep), **(extra or {}))
         with patch.object(GLOBALS["display"], "Display", return_value=display), \
                 patch.object(GLOBALS["xtest"], "fake_input", self.input), \
-                patch.dict(GLOBALS, keyboard_grabbed=guard,
-                           time=SimpleNamespace(monotonic=clock, sleep=self.sleep)), \
-                patch("sys.argv", [str(SOURCE), "on"]):
+                patch.dict(GLOBALS, **patches), \
+                patch("sys.argv", [str(SOURCE), *argv]):
             result = main()
         return result, guard
 
@@ -80,8 +85,8 @@ class GhosttyModeTests(unittest.TestCase):
         self.assertTrue(all(call.args[1] == GLOBALS["X"].KeyRelease for call in releases))
         self.assertEqual([call.args[2] for call in presses], [call.args[2] for call in reversed(releases)])
 
-    def test_waits_until_every_modifier_is_released_but_ignores_caps_lock(self):
-        display = FakeDisplay(held=[(8,), (1, 8), (9,)])
+    def test_waits_until_every_modifier_and_trigger_key_is_released_but_ignores_caps_lock(self):
+        display = FakeDisplay(held=[(8, 40), (40,), (9,)])
         result, _ = self.invoke(display)
         self.assertEqual(result, 0)
         self.assertEqual(display.reads, 3)
@@ -106,6 +111,33 @@ class GhosttyModeTests(unittest.TestCase):
         self.assertEqual(result, 1)
         self.input.assert_not_called()
         guard.assert_called_once()
+
+    def test_restored_on_attach_waits_without_timeout_and_retries_after_focus_flicker(self):
+        # start=10 (other window), wait_for_focus -> focus flickered to 11 before send -> retry wait_for_focus -> 42.
+        wait = Mock(side_effect=[True, True])
+        display = FakeDisplay(focus=(10, 11, 11, 42))
+        result, _ = self.invoke(
+            display,
+            argv=("on", "--tmux-client", "999", "--on-attach"),
+            extra=dict(client_window=Mock(return_value=(42, True)), wait_for_focus=wait, tmux_uptime=lambda: ""),
+        )
+        self.assertEqual(result, 0)
+        self.assertEqual(wait.call_count, 2)
+        self.assertTrue(all(c.kwargs.get("timeout") is None for c in wait.call_args_list))
+        self.assertEqual(len(self.input.call_args_list), 8)
+
+    def test_focus_in_hook_absorbs_brief_dual_monitor_focus_flicker(self):
+        wait = Mock(return_value=True)
+        display = FakeDisplay(focus=(10, 42))
+        result, _ = self.invoke(
+            display,
+            argv=("on", "--tmux-client", "999"),
+            extra=dict(client_window=Mock(return_value=(42, False)), wait_for_focus=wait),
+        )
+        self.assertEqual(result, 0)
+        wait.assert_called_once()
+        self.assertEqual(wait.call_args.kwargs.get("timeout"), 0.5)
+        self.assertEqual(len(self.input.call_args_list), 8)
 
 
 if __name__ == "__main__":

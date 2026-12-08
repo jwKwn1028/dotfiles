@@ -18,7 +18,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from workspace_groups import GroupError, filtered_tree, identity, number  # noqa: E402
+from workspace_groups import SCRATCH_CLASS, GroupError, filtered_tree, identity, number  # noqa: E402
 from group_controller import Controller  # noqa: E402
 
 path = ROOT / "i3-resurrect-state.py"
@@ -492,6 +492,52 @@ class ReadOnlyQueryTests(unittest.TestCase):
                 self.i3.reset_mock()
                 self.assertEqual(self.controller.dispatch("placement", value=101), expected)
                 self.i3.get_tree.assert_called_once_with()
+
+
+class KillTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+
+        def leaf(con_id, window, window_class=None, swallows=()):
+            return SimpleNamespace(id=con_id, window=window, window_class=window_class,
+                                   ipc_data=dict(id=con_id, swallows=list(swallows)))
+
+        self.placeholder = leaf(3, 503, swallows=[{"instance": "^never-i3-group-" + "a" * 32 + "$"}])
+        slot = SimpleNamespace(num=1, name="1", focused=True, visible=True, urgent=False, output="primary",
+                               leaves=lambda: [leaf(1, 501, "Editor"), leaf(2, None), self.placeholder,
+                                               leaf(4, 504, SCRATCH_CLASS)])
+        other = SimpleNamespace(num=11, name="11", focused=False, visible=False, urgent=False, output="primary",
+                                leaves=lambda: [leaf(5, 505, "Browser")])
+        tree = SimpleNamespace(workspaces=lambda: [slot, other], find_focused=lambda: None)
+        i3 = mock.Mock()
+        i3.get_tree.return_value = tree
+        i3.get_workspaces.return_value = [slot, other]
+        self.controller = Controller(i3, temporary.name)
+        self.controller.ready = True
+        self.controller.state["selected"] = "A"
+        self.commands = []
+        self.controller.command = self.commands.append
+        self.controller.restore = mock.Mock()
+
+    def kill(self, action, **values):
+        self.controller.state["kill_group"] = "A"
+        self.controller.dispatch(action, **values)
+        return [text for text in self.commands if "kill" in text]
+
+    def test_slot_kill_closes_its_windows_but_retires_placeholders(self):
+        self.assertEqual(self.kill("kill", value=1), ["[con_id=1] kill; [con_id=4] kill"])
+        self.controller.restore.retire_placeholders.assert_called_once_with([self.placeholder.ipc_data])
+
+    def test_group_kills_keep_the_scratch_terminal_and_retire_placeholders(self):
+        self.assertEqual(self.kill("kill-group"), ["[con_id=1] kill"])
+        self.controller.restore.retire_placeholders.assert_called_once_with([self.placeholder.ipc_data])
+        self.commands.clear()
+        self.assertEqual(self.kill("kill-all-groups"), ["[con_id=1] kill; [con_id=5] kill"])
+
+    def test_without_a_restore_placeholders_are_left_alone(self):
+        self.controller.restore = None
+        self.assertEqual(self.kill("kill", value=1), ["[con_id=1] kill; [con_id=4] kill"])
 
 
 class StaticI3:

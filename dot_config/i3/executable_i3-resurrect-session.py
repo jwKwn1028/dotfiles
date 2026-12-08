@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import queue
 import shlex
 import shutil
 import signal
@@ -18,6 +19,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 
@@ -132,8 +134,11 @@ class Session:
         finally:
             os.close(fd)
 
-    def child(self, action, state, meta, group, check=False, session=None, report=None, validated=False,
-              browser_pages=None):
+    def child(self, action, state, meta, group, **options):
+        return self.wait_child(self.start_child(action, state, meta, group, **options), group)
+
+    def start_child(self, action, state, meta, group, check=False, session=None, report=None, validated=False,
+                    browser_pages=None):
         environment = dict(os.environ, I3_RESURRECT_STATE_DIR=str(state), I3_RESURRECT_META_DIR=str(meta),
                            I3_RESURRECT_GROUP=group, I3_RESURRECT_QUIET="1")
         for name in ("I3_RESURRECT_SESSION_TOKEN", "I3_RESURRECT_REPORT_DIR", "I3_RESURRECT_PARENT_LOCK",
@@ -156,18 +161,69 @@ class Session:
         command = ["bash", str(source_path(f"i3-resurrect-{action}-all.sh")), f"--group={group}"]
         if check:
             command.append("--check")
-        process = subprocess.Popen(command, env=environment, text=True, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, pass_fds=(9,) if self.lock_path else (),
-                                   start_new_session=True)
+        return subprocess.Popen(command, env=environment, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, pass_fds=(9,) if self.lock_path else (),
+                                start_new_session=True)
+
+    @staticmethod
+    def stop_child(process):
         try:
-            output, error = process.communicate()
-        except BaseException:
             os.killpg(process.pid, signal.SIGTERM)
             try:
                 process.communicate(timeout=2)
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.communicate()
+        except ProcessLookupError:
+            process.communicate()
+
+    def run_children(self, action, jobs):
+        """Run groups in parallel and return outputs in input order."""
+        children, outcomes, finished = [], {}, queue.Queue()
+
+        def wait(index, process, group):
+            try:
+                outcomes[index] = (self.wait_child(process, group), None)
+            except BaseException as error:
+                outcomes[index] = (None, error)
+            finished.put(index)
+
+        try:
+            for state, meta, group, options in jobs:
+                process = self.start_child(action, state, meta, group, **options)
+                thread = threading.Thread(target=wait, args=(len(children), process, group), daemon=True)
+                children.append((process, thread))
+                thread.start()
+            for _ in children:
+                _, error = outcomes[finished.get()]
+                if error is not None:
+                    raise error
+            return [outcomes[index][0] for index in range(len(children))]
+        except BaseException:
+            # Wait threads reap the children.
+            for process, thread in children:
+                if thread.is_alive() and process.returncode is None:
+                    self.signal_child(process, signal.SIGTERM)
+            deadline = time.monotonic() + 2
+            for process, thread in children:
+                thread.join(max(0.0, deadline - time.monotonic()))
+                if thread.is_alive() and process.returncode is None:
+                    self.signal_child(process, signal.SIGKILL)
+                thread.join()
+            raise
+
+    @staticmethod
+    def signal_child(process, number):
+        try:
+            os.killpg(process.pid, number)
+        except ProcessLookupError:
+            pass
+
+    def wait_child(self, process, group):
+        try:
+            output, error = process.communicate()
+        except BaseException:
+            self.stop_child(process)
             raise
         if process.returncode:
             raise GroupError(f"Group {group}: {(error or output).strip() or 'snapshot operation failed'}")
@@ -223,8 +279,8 @@ class Session:
                 browser_pages = staging / "browser-pages.json"
                 saved_tree = {"nodes": [filtered_tree(tree, group, self.groups) for group in saved]}
                 snapshot.atomic_json(browser_pages, snapshot.capture_browser_pages(saved_tree, allow_live=not automatic))
-                for group in saved:
-                    self.child("save", state / group, meta / group, group, browser_pages=browser_pages)
+                self.run_children("save", [(state / group, meta / group, group, dict(browser_pages=browser_pages))
+                                           for group in saved])
                 browser_pages.unlink()
                 if before != self.identities(self.tree()) or definitions() != self.groups:
                     raise GroupError("Windows or groups changed during save; retry when the desktop settles")

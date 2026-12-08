@@ -37,6 +37,8 @@ fi
 
 save=${TMUX_RESURRECT_SAVE_SCRIPT:-$HOME/.tmux/plugins/tmux-resurrect/scripts/save.sh}
 [[ -f $save ]] || exit 0
+[[ -n ${TMUX_RESURRECT_SAVE_SCRIPT-} || ! -x $HOME/.local/bin/tmux-resurrect-save-fast ]] ||
+  save=$HOME/.local/bin/tmux-resurrect-save-fast
 
 if [[ ${TMUX_RESURRECT_TIMER-} == 1 ]]; then
   cleanup() { tmux set -su @resurrect-autosave 2>/dev/null || true }

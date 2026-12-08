@@ -9,16 +9,20 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import subprocess
 import sys
 import time
 
 from Xlib import display as xdisplay
+from Xlib import error
+from Xlib.ext import xinput
 
 ENTER_PX = 2
 LEAVE_PX = 40
 POLL_SECONDS = 0.025
+WARP_CHECK_SECONDS = 1.0
 MONITOR_REFRESH_SECONDS = 5.0
 
 
@@ -165,6 +169,62 @@ def read_monitors(root):
     ]
 
 
+def listen_for_motion(display, root) -> bool:
+    try:
+        if not display.has_extension(xinput.extname):
+            return False
+        # XI 2.1 reports motion during grabs.
+        opcode = display.display.get_extension_major(xinput.extname)
+        version = xinput.XIQueryVersion(
+            display=display.display, opcode=opcode, major_version=2, minor_version=1
+        )
+        if (version.major_version, version.minor_version) < (2, 1):
+            return False
+        select_error = error.CatchError()
+        xinput.XISelectEvents(
+            display=display.display,
+            opcode=opcode,
+            window=root,
+            masks=[(xinput.AllMasterDevices, xinput.RawMotionMask)],
+            onerror=select_error,
+        )
+        display.sync()
+    except Exception:
+        return False
+    return select_error.get_error() is None
+
+
+def drain(display) -> None:
+    for _ in range(display.pending_events()):
+        display.next_event()
+
+
+def wait_for_motion(display, timeout) -> None:
+    if not display.pending_events():
+        select.select([display], [], [], timeout)
+    drain(display)
+
+
+def watch(display, root, gesture, poll) -> None:
+    monitors = read_monitors(root)
+    refreshed = time.monotonic()
+    motion = listen_for_motion(display, root)
+    while True:
+        now = time.monotonic()
+        if now - refreshed >= MONITOR_REFRESH_SECONDS:
+            monitors = read_monitors(root)
+            refreshed = now
+        pointer = root.query_pointer()
+        gesture.update(monitors, pointer.root_x, pointer.root_y)
+        time.sleep(poll)
+        if not motion:
+            continue
+        if gesture.holding:
+            drain(display)
+        else:
+            wait_for_motion(display, WARP_CHECK_SECONDS)  # Warps emit no raw motion.
+
+
 def peek_command(script: Path, holder_pid: str, action: str) -> None:
     try:
         subprocess.run(
@@ -231,18 +291,7 @@ def main() -> int:
         while True:
             try:
                 display = xdisplay.Display()
-                root = display.screen().root
-                monitors = read_monitors(root)
-                refreshed = time.monotonic()
-
-                while True:
-                    now = time.monotonic()
-                    if now - refreshed >= MONITOR_REFRESH_SECONDS:
-                        monitors = read_monitors(root)
-                        refreshed = now
-                    pointer = root.query_pointer()
-                    gesture.update(monitors, pointer.root_x, pointer.root_y)
-                    time.sleep(poll)
+                watch(display, display.screen().root, gesture, poll)
             except StopWatcher:
                 raise
             except Exception:

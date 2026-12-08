@@ -54,6 +54,8 @@ PIN
 then
     exec "$restore"
 fi
+# Associative arrays require Bash 4.
+(( BASH_VERSINFO[0] >= 4 )) || exec "$restore"
 
 # shellcheck disable=SC1090
 if ! source <(sed '1,3d; $d' "$restore") || ! declare -F main >/dev/null; then
@@ -62,18 +64,6 @@ fi
 
 is_line_type() {
     [[ $2 == "$1"* ]]
-}
-
-pane_exists() {
-    local indices
-    indices=$(tmux list-panes -t "$1:$2" -F '#{pane_index}' 2>/dev/null) || return 1
-    [[ $'\n'"$indices"$'\n' == *$'\n'"$3"$'\n'* ]]
-}
-
-window_exists() {
-    local indices
-    indices=$(tmux list-windows -t "$1" -F '#{window_index}' 2>/dev/null) || return 1
-    [[ $'\n'"$indices"$'\n' == *$'\n'"$2"$'\n'* ]]
 }
 
 remove_first_char() {
@@ -115,8 +105,14 @@ _get_inline_strategy() {
     done
 }
 
+_get_command_strategy() {
+    local command
+    command=$(_just_command "$1")
+    printf '%s\n' "${strategies[${restore_process_strategy_option}${command}]-}"
+}
+
 restore_all_pane_processes() {
-    local process_setting defaults rule session_name window_number pane_index dir pane_full_command
+    local process_setting defaults rule name
     process_setting=$(get_tmux_option "$restore_processes_option" "$restore_processes")
     [[ $process_setting == false ]] && return
     defaults=$(get_tmux_option "$default_proc_list_option" "$default_proc_list")
@@ -127,8 +123,38 @@ restore_all_pane_processes() {
     for rule in "${rules[@]}"; do
         patterns+=("${rule%%"$inline_strategy_token"*}")
     done
+    local -A strategies=() live=()
+    for name in $(tmux show-options -g | awk '$1 ~ /^@resurrect-strategy-/ {print $1}'); do
+        strategies[$name]=$(get_tmux_option "$name" "")
+    done
+    while IFS= read -r name; do
+        live[$name]=1
+    done < <(tmux list-panes -a -F '#{session_name}:#{window_index}.#{pane_index}')
+    batch emit_pane_processes
+}
+
+# Focus is restored in a later pass.
+emit_pane_processes() {
+    local emit=$1 session_name window_number pane_index dir pane_full_command command strategy_file
     while IFS=$d read -r session_name window_number pane_index dir pane_full_command; do
-        restore_pane_process "${pane_full_command:1}" "$session_name" "$window_number" "$pane_index" "${dir:1}"
+        pane_full_command=${pane_full_command:1}
+        dir=${dir:1}
+        is_pane_registered_as_existing "$session_name" "$window_number" "$pane_index" && continue
+        [[ -n ${live[$session_name:$window_number.$pane_index]-} ]] || continue
+        _restore_all_processes || _process_on_the_restore_list "$pane_full_command" || continue
+        command=$(_get_inline_strategy "$pane_full_command")
+        if [[ -n $command ]]; then
+            if _strategy_exists "$command"; then
+                strategy_file=$(_get_strategy_file "$command")
+                command=$("$strategy_file" "$pane_full_command" "$dir")
+            fi
+        elif _strategy_exists "$pane_full_command"; then
+            strategy_file=$(_get_strategy_file "$pane_full_command")
+            command=$("$strategy_file" "$pane_full_command" "$dir")
+        else
+            command=$pane_full_command
+        fi
+        "$emit" send-keys -t "=$session_name:$window_number.$pane_index" "$command" C-m
     done < <(awk -F '\t' 'BEGIN {OFS=FS} /^pane/ && $11 !~ "^:$" {print $2, $3, $6, $8, $11}' "$(last_resurrect_file)")
 }
 
@@ -166,6 +192,149 @@ emit_window_properties() {
 restore_window_properties() {
     emit_window_properties restore_window_command | tmux source-file - ||
         emit_window_properties tmux
+}
+
+# Separate lines isolate failures. Validate before running to make fallback safe.
+batch() {
+    local file
+    file=$(mktemp "${TMPDIR:-/tmp}/tmux-restore.XXXXXXXX") || { "$@" tmux; return; }
+    "$@" restore_window_command >"$file"
+    if [[ ! -s $file ]]; then
+        :
+    elif tmux source-file -n "$file" 2>/dev/null; then
+        tmux source-file "$file"
+    else
+        "$@" tmux
+    fi
+    rm -f -- "$file"
+}
+
+declare -A PANES_READING=()
+
+restore_all_panes() {
+    detect_if_restoring_from_scratch
+    detect_if_restoring_pane_contents
+    if is_restoring_pane_contents; then
+        pane_content_files_restore_from_archive
+    fi
+    local panes first_window first_pane
+    panes=$(tmux list-panes -a -F "#{session_name}${d}#{window_index}${d}#{pane_index}${d}#{pane_active}${d}#{pane_id}")
+    first_window=$(first_window_num)
+    first_pane=$(tmux show -gv pane-base-index)
+    batch emit_panes
+}
+
+# Pane indexes are contiguous from each window's base.
+emit_panes() {
+    local emit=$1 contents line target file existing
+    local session window pane active id title dir _type _window_active _flags _pane_active _command _full
+    local -a command
+    local -A sessions=() windows=() bases=() exists=() active_ids=()
+    contents=$(pane_contents_dir restore)
+    while IFS=$d read -r session window pane active id; do
+        [[ -n $session ]] || continue
+        target=$session:$window
+        sessions[$session]=1
+        windows[$target]=$(( ${windows[$target]:-0} + 1 ))
+        if [[ -z ${bases[$target]-} ]] || (( pane < bases[$target] )); then
+            bases[$target]=$pane
+        fi
+        exists[$target.$pane]=1
+        [[ $active != 1 ]] || active_ids[$target]=$id
+    done <<<"$panes"
+    # Match the plugin's two passes of TSV unescaping.
+    # shellcheck disable=SC2162
+    while read line; do
+        is_line_type pane "$line" || continue
+        IFS=$d read _type session window _window_active _flags pane title dir _pane_active _command _full <<<"$line"
+        dir=${dir:1}
+        target=$session:$window
+        [[ $session != 0 ]] || restored_session_0_true
+        command=()
+        existing=${exists[$target.$pane]-}
+        file="${contents%/}/pane-$target.$pane"
+        if is_restoring_pane_contents && [[ -f $file ]] &&
+            { [[ -z $existing ]] || is_restoring_from_scratch; }; then
+            # Panes remove their files after replay.
+            command=("cat '$file'; rm -f -- '$file'; exec $(tmux_default_command)")
+            PANES_READING[${file##*/}]=1
+        fi
+        if [[ -n $existing ]]; then
+            if is_restoring_from_scratch; then
+                emit_new_pane "$emit" "$target" "$dir" "${command[@]}"
+                "$emit" kill-pane -t "${active_ids[$target]}"
+            else
+                register_existing_pane "$session" "$window" "$pane"
+            fi
+        elif [[ -n ${windows[$target]-} ]]; then
+            emit_new_pane "$emit" "$target" "$dir" "${command[@]}"
+            exists[$target.$(( bases[$target] + windows[$target] ))]=1
+            windows[$target]=$(( windows[$target] + 1 ))
+        elif [[ -n ${sessions[$session]-} ]]; then
+            "$emit" new-window -d -t "=$target" -c "${dir/#\~/$HOME}" "${command[@]}"
+            windows[$target]=1
+            bases[$target]=$first_pane
+            exists[$target.$first_pane]=1
+        else
+            "$emit" new-session -d -s "$session" -c "$dir" "${command[@]}"
+            [[ $first_window == "$window" ]] ||
+                "$emit" move-window -s "=$session:$first_window" -t "=$target"
+            sessions[$session]=1
+            windows[$target]=1
+            bases[$target]=$first_pane
+            exists[$target.$first_pane]=1
+        fi
+        "$emit" select-pane -t "=$target.$pane" -T "$title"
+    done <"$(last_resurrect_file)"
+}
+
+emit_new_pane() {
+    local emit=$1 target=$2 dir=$3
+    shift 3
+    "$emit" split-window -t "=$target" -c "$dir" "$@"
+    "$emit" resize-pane -t "=$target" -U 999
+}
+
+restore_active_pane_for_each_window() {
+    batch emit_active_panes
+}
+
+emit_active_panes() {
+    local emit=$1 session_name window_number active_pane
+    # shellcheck disable=SC2162
+    while IFS=$d read session_name window_number active_pane; do
+        "$emit" select-pane -t "=$session_name:$window_number.$active_pane"
+    done < <(awk 'BEGIN { FS="\t"; OFS="\t" } /^pane/ && $9 == 1 { print $2, $3, $6; }' "$(last_resurrect_file)")
+}
+
+restore_zoomed_windows() {
+    batch emit_zoomed_windows
+}
+
+emit_zoomed_windows() {
+    local emit=$1 session_name window_number
+    # shellcheck disable=SC2162
+    while IFS=$d read session_name window_number; do
+        "$emit" resize-pane -t "=$session_name:$window_number" -Z
+    done < <(awk 'BEGIN { FS="\t"; OFS="\t" } /^pane/ && $5 ~ /Z/ && $9 == 1 { print $2, $3; }' "$(last_resurrect_file)")
+}
+
+# Client switches require an attached client.
+eval "plugin_$(declare -f restore_active_and_alternate_windows)"
+eval "plugin_$(declare -f restore_active_and_alternate_sessions)"
+restore_active_and_alternate_windows() {
+    [[ -z $(tmux list-clients -F x) ]] || plugin_restore_active_and_alternate_windows
+}
+restore_active_and_alternate_sessions() {
+    [[ -z $(tmux list-clients -F x) ]] || plugin_restore_active_and_alternate_sessions
+}
+
+cleanup_restored_pane_contents() {
+    is_restoring_pane_contents || return 0
+    local file
+    for file in "$(pane_contents_dir restore)"*; do
+        [[ -n ${PANES_READING[${file##*/}]-} ]] || rm -f -- "$file"
+    done
 }
 
 main_saved=$(last_resurrect_file)

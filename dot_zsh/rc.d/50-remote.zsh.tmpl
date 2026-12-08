@@ -966,7 +966,15 @@ _hpc_restore_session() {
   unset I3_RESURRECT_REMOTE_SESSION
 
   case $session in
-    tmux:?*) print -rs -- "hpc ${session#tmux:}"; hpc "${session#tmux:}" ;;
+    tmux:?*)
+      print -rs -- "hpc ${session#tmux:}"
+      local _watcher=
+      if [[ -n ${DISPLAY-} && -n ${WINDOWID-} ]] && (( $+commands[ghostty-tmux-mode] )); then
+        command ghostty-tmux-mode on --tmux-client $$ --on-attach >/dev/null 2>&1 &!
+        _watcher=$!
+      fi
+      { hpc "${session#tmux:}" } always { [[ -n $_watcher ]] && kill $_watcher 2>/dev/null || true }
+      ;;
     zmx:?*) print -rs -- "hpcz ${session#zmx:}"; hpcz "${session#zmx:}" ;;
   esac
 }

@@ -94,8 +94,9 @@ stops do nothing. XFCE's conflicting `Ctrl+Super+L` / `Super+R` keys are removed
 | `Shift+K` / `Shift+A` | Close every window in the group / **all** groups; exit and restore the bar. |
 | `Return` / `Escape` | Abort and restore the bar. |
 
-Slot matching is exact. Group kills spare scratchpad/unmanaged windows; switching
-groups cancels. A peek counts as hidden when restoring visibility.
+Slot matching is exact. Group kills spare scratchpad and unmanaged windows.
+Switching groups cancels. Peek counts as hidden. To avoid a crash, i3 retires
+placeholders by swallowing a stand-in.
 
 ### Media, Brightness, and Screenshots
 
@@ -198,10 +199,12 @@ Wi-Fi docks before Bluetooth. See [pointer actions](../polybar/docs.md#pointer-a
 
 ### Top-Edge Peek
 
-Reveal within 2 px of the top; release 40 px away. Override with
+Reveal within 2 px of the top. Release 40 px away. Override with
 `I3_POLYBAR_EDGE_ENTER_PX`, `I3_POLYBAR_EDGE_LEAVE_PX`, and
-`I3_POLYBAR_EDGE_POLL_MS` (25 ms). Scrolling retains the hold; visible fullscreen
-suppresses it until the pointer leaves. Dead holders release within 50 ms.
+`I3_POLYBAR_EDGE_POLL_MS` (25 ms). While hidden, wait for XInput motion and
+check for warps every second. Poll while shown or if XInput is unavailable.
+Scrolling holds the bar. Visible fullscreen suppresses it until the pointer
+leaves. Dead holders release within 50 ms.
 
 ## Monitors, Wallpaper, and USB
 
@@ -237,8 +240,9 @@ protected until this login saves or restores successfully. Restore reports
 autosave failures, including socket discovery errors. Confirmed i3 exit or
 systemd shutdown skips autosave.
 
-Snapshots publish atomically; profiles share a display lock. Keep `resurrect*`
-private. Validate with `--check`; recover the prior generation with `restore --previous`.
+Snapshots publish atomically under a shared display lock. Groups save in
+parallel and stop on failure. Keep `resurrect*` private. Use `--check` to
+validate and `restore --previous` to recover the prior generation.
 
 | Application | State and limits |
 | --- | --- |
@@ -246,7 +250,8 @@ private. Validate with `--check`; recover the prior generation with `restore --p
 | Zen/Helium | Active page per window. Unresolved pages open a plain window. |
 | Ghostty | Directory and first tmux, `hpc`, or `hpcz` session per window. Local tmux restores once before attach, including each window's focused pane. |
 
-Cold tmux restore uses the optimized path when the pinned plugin files match.
+With the pinned plugin, tmux batches restore commands and reuses one process
+scan for `ps` saves.
 
 Manual saves verify address-bar copies. Autosaves match session files across
 groups. Save and restore warn when URLs are missing or cannot be paired with

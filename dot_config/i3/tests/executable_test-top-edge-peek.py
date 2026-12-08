@@ -24,6 +24,8 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 import sys
+from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 
@@ -197,8 +199,79 @@ def main() -> int:
     check(module.fullscreen_rects({}) == [], "empty tree produced rects")
     check(module.fullscreen_rects([]) == [], "unreachable i3 produced rects")
 
-    print("PASS: top-edge peek gesture")
+    check(motion_subscription(1) == (True, [True]), "XI 2.1 motion subscription failed")
+    check(motion_subscription(1, rejected=True) == (False, [True]),
+          "async XISelectEvents error did not disable event waits")
+    check(motion_subscription(0) == (False, []), "XI 2.0 tried to subscribe to motion")
+
+    hidden = watch_waits([(2500, 600)] * 3)
+    check(hidden.waits == 3, "a still pointer away from the edge was polled, not waited for")
+    check(all(timeout is not None and timeout <= 1 for timeout in hidden.timeouts),
+          f"waited for motion without a timeout, so a warped pointer goes unseen: {hidden.timeouts}")
+    check(watch_waits([(2500, 0)] * 3).waits == 0, "a shown bar stopped polling; a warped pointer would keep it up")
+    check(watch_waits([(2500, 0), (2500, 0), (2500, 600)]).waits == 1, "waiting did not resume once the bar hid")
+    check(watch_waits([(2500, 600)] * 3, motion=False).waits == 0, "without XInput the watcher did not poll")
+    shown = watch_waits([(2500, 0)] * 100, moving=True)
+    check(shown.peak <= 3, f"motion events piled up while the bar was shown: {shown.peak} queued")
+
+    print("PASS: top-edge peek gesture and motion waits")
     return 0
+
+
+class Stop(Exception):
+    pass
+
+
+def motion_subscription(minor_version, *, rejected=False):
+    requests = []
+
+    def sync():
+        if rejected:
+            requests[-1][0]._set_error(RuntimeError("XISelectEvents rejected"))
+
+    connection = SimpleNamespace(
+        get_extension_major=lambda _: 131,
+        send_request=lambda request, watches_errors: requests.append((request, watches_errors)),
+    )
+    display = SimpleNamespace(display=connection, has_extension=lambda _: True, sync=sync)
+    version = SimpleNamespace(major_version=2, minor_version=minor_version)
+    with patch.object(module.xinput, "XIQueryVersion", return_value=version):
+        listening = module.listen_for_motion(display, 1)
+    return listening, [watches_errors for _, watches_errors in requests]
+
+
+def watch_waits(positions, motion=True, moving=False):
+    """Record waits, timeouts, and peak queue size with three events per poll when moving."""
+    display = SimpleNamespace(queued=0, waits=0, timeouts=[], peak=0)
+    display.pending_events = lambda: display.queued
+    display.next_event = lambda: setattr(display, "queued", display.queued - 1)
+
+    def query_pointer():
+        if not positions:
+            raise Stop
+        if moving:
+            display.queued += 3
+            display.peak = max(display.peak, display.queued)
+        x, y = positions.pop(0)
+        return SimpleNamespace(root_x=x, root_y=y)
+
+    def select(_read, _write, _error, timeout=None):
+        display.waits += 1
+        display.timeouts.append(timeout)
+        display.queued = 1
+        return [display], [], []
+
+    saved = module.read_monitors, module.listen_for_motion, module.select
+    module.read_monitors = lambda root: MONITORS
+    module.listen_for_motion = lambda display, root: motion
+    module.select = SimpleNamespace(select=select)
+    try:
+        module.watch(display, SimpleNamespace(query_pointer=query_pointer), Recorder().make(), 0)
+    except Stop:
+        pass
+    finally:
+        module.read_monitors, module.listen_for_motion, module.select = saved
+    return display
 
 
 if __name__ == "__main__":

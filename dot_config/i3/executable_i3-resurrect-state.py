@@ -810,12 +810,12 @@ def launch_plan(layout, programs, operation, group, slot):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("validate", "resolve", "publish", "stable", "browsers", "ready",
-                                           "capture-browser-pages", "browser-warning",
-                                           "occupied", "prepare-restore", "sessions", "capture-group", "clean-save", "normalize-group"))
+    parser.add_argument("action", choices=("validate", "resolve", "capture", "saved", "browsers", "finish", "ready",
+                                           "browser-warning", "occupied", "prepare-restore", "sessions"))
     parser.add_argument("state", type=Path)
     parser.add_argument("meta", type=Path)
     parser.add_argument("value", nargs="?")
+    parser.add_argument("more", nargs="*")
     parser.add_argument("--previous", action="store_true")
     parser.add_argument("--group", default="A")
     parser.add_argument("--operation")
@@ -825,17 +825,26 @@ def main():
             print(json.dumps([str(path) for path in resolve(args.state, args.meta, args.previous)]))
         elif args.action == "validate":
             validate(args.state, args.meta)
-        elif args.action == "publish":
+        elif args.action == "capture":
+            capture_group(args.meta, json.load(sys.stdin), args.group)
+            write_browser_pages(args.meta, args.value)
+        elif args.action == "saved":
+            # One NUL-separated tree per workspace.
+            captured, workspaces = read_json(args.meta / "tree.json"), [args.value, *args.more]
+            trees = [json.loads(tree) for tree in sys.stdin.read().split("\0") if tree.strip()]
+            require(len(trees) == len(workspaces), "expected one window tree per saved workspace")
+            for workspace, tree in zip(workspaces, trees):
+                require(window_identity(captured, workspace) == window_identity(tree, workspace),
+                        f"windows changed during save: {workspace}; retry save")
+                clean_save(args.state, workspace)
+        elif args.action == "browsers":
+            for workspace in [args.value, *args.more]:
+                browser_commands(args.state, args.meta, workspace)
+        elif args.action == "finish":
+            staging = args.state / "snapshots" / args.value
+            normalize_group(staging / "state", staging / "meta", args.group)
             if warning := publish(args.state, args.meta, args.value):
                 print(warning)
-        elif args.action == "stable":
-            require(window_identity(read_json(args.meta / "tree.json"), args.value) ==
-                    window_identity(json.load(sys.stdin), args.value),
-                    f"windows changed during save: {args.value}; retry save")
-        elif args.action == "browsers":
-            browser_commands(args.state, args.meta, args.value)
-        elif args.action == "capture-browser-pages":
-            write_browser_pages(args.meta, args.value)
         elif args.action == "browser-warning":
             if warning := browser_page_warning(saved_browser_pages(args.state, args.meta)):
                 print(warning)
@@ -844,12 +853,6 @@ def main():
         elif args.action == "prepare-restore":
             print(json.dumps(prepare_restore(args.state, args.meta, json.load(sys.stdin), Path(args.value),
                                              args.group, args.operation)))
-        elif args.action == "capture-group":
-            capture_group(args.meta, json.load(sys.stdin), args.group)
-        elif args.action == "clean-save":
-            clean_save(args.state, args.value)
-        elif args.action == "normalize-group":
-            normalize_group(args.state, args.meta, args.group)
         elif args.action == "ready":
             reason = readiness(args.state, args.value, json.load(sys.stdin))
             if reason:

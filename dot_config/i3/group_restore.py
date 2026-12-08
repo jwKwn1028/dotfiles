@@ -230,6 +230,13 @@ class Restore:
             raise GroupError("Restore was cancelled or its owner exited")
         return lease
 
+    def retire_placeholders(self, nodes):
+        # Closing a placeholder directly can crash i3.
+        with self.claim_placeholders(nodes) as (_, claimed):
+            pass
+        if len(claimed) < len(nodes):
+            print(f"Kill: left {len(nodes) - len(claimed)} layout placeholder(s) open", file=sys.stderr, flush=True)
+
     def cleanup_placeholders(self, operation, placeholders=None):
         lease = self.state["leases"].get(operation, {})
         placeholders = lease.get("placeholders", {}) if placeholders is None else placeholders

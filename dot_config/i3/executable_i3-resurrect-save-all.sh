@@ -489,29 +489,38 @@ META_DIR="$STAGING/meta"
 mkdir -p "$STATE_DIR" "$META_DIR"
 resurrect_paths
 
-i3-msg -t get_tree | resurrect_state capture-group "$STATE_DIR" "$META_DIR" --group "$SOURCE_GROUP"
+i3-msg -t get_tree | resurrect_state capture "$STATE_DIR" "$META_DIR" "${I3_RESURRECT_BROWSER_PAGES:-}" \
+    --group "$SOURCE_GROUP"
 capture_zathura_page_state > "$ZATHURA_PAGES_FILE"
-resurrect_state capture-browser-pages "$STATE_DIR" "$META_DIR" "${I3_RESURRECT_BROWSER_PAGES:-}"
 capture_ghostty_session_state > "$GHOSTTY_SESSIONS_FILE"
 capture_labroute_state > "$LABROUTE_FILE"
 
-saved=0
+workspaces=()
+trees=()
 while IFS= read -r workspace || [ -n "$workspace" ]; do
     [ -n "$workspace" ] || continue
     "$I3_RESURRECT" save -w "$workspace" -d "$STATE_DIR" --swallow="$SWALLOW" 9>&-
-    i3-msg -t get_tree | resurrect_state stable "$STATE_DIR" "$META_DIR" "$workspace"
-    resurrect_state clean-save "$STATE_DIR" "$META_DIR" "$workspace"
-    normalize_layout_after_save "$workspace"
-    ensure_zen_browser_programs "$workspace"
-    ensure_helium_browser_programs "$workspace"
-    resurrect_state browsers "$STATE_DIR" "$META_DIR" "$workspace"
-    remember_zathura_pages_for_workspace "$workspace"
-    remember_ghostty_sessions_for_workspace "$workspace"
-    saved=$((saved + 1))
+    # Sample each workspace before a transient window can close during a later save.
+    trees+=("$(i3-msg -t get_tree)")
+    workspaces+=("$workspace")
 done < "$WORKSPACES_FILE"
+saved=${#workspaces[@]}
+if [ "$saved" -gt 0 ]; then
+    printf '%s\0' "${trees[@]}" | resurrect_state saved "$STATE_DIR" "$META_DIR" "${workspaces[@]}"
+    for workspace in "${workspaces[@]}"; do
+        normalize_layout_after_save "$workspace"
+        ensure_zen_browser_programs "$workspace"
+        ensure_helium_browser_programs "$workspace"
+    done
+    resurrect_state browsers "$STATE_DIR" "$META_DIR" "${workspaces[@]}"
+    for workspace in "${workspaces[@]}"; do
+        remember_zathura_pages_for_workspace "$workspace"
+        remember_ghostty_sessions_for_workspace "$workspace"
+    done
+fi
 
-resurrect_state normalize-group "$STATE_DIR" "$META_DIR" --group "$SOURCE_GROUP"
-browser_warning="$(resurrect_state publish "$PROFILE_STATE_DIR" "$PROFILE_META_DIR" "${STAGING##*/}")"
+browser_warning="$(resurrect_state finish "$PROFILE_STATE_DIR" "$PROFILE_META_DIR" "${STAGING##*/}" \
+    --group "$SOURCE_GROUP")"
 STAGING=""
 if [ -z "${I3_RESURRECT_PARENT_LOCK:-}" ] && [ "${I3_RESURRECT_SAVE_TMUX:-1}" != 0 ]; then
     if [ -x "$HOME/.local/bin/tmux-resurrect-autosave" ]; then

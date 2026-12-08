@@ -49,29 +49,45 @@ def client_window(pid):
     try:
         entries = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
         env = dict(entry.split(b"=", 1) for entry in entries if b"=" in entry)
-        return int(env.get(b"WINDOWID", b"0")), env.get(b"I3_RESURRECT_TMUX_CLIENT") == b"1"
+        restored = (env.get(b"I3_RESURRECT_TMUX_CLIENT") == b"1" or
+                    env.get(b"I3_RESURRECT_REMOTE_SESSION", b"").startswith(b"tmux:"))
+        return int(env.get(b"WINDOWID", b"0")), restored
     except (OSError, ValueError):
         pass
     return 0, False
 
 
-def wait_for_focus(d, root, active, window, pid, timeout=15):
+def keys_held(keymap, locks):
+    for index, byte in enumerate(keymap):
+        if byte:
+            base = index * 8
+            for bit in range(8):
+                if (byte >> bit) & 1 and (base + bit) not in locks:
+                    return True
+    return False
+
+
+def wait_for_focus(d, root, active, window, pid, timeout=None):
     began = datetime.datetime.now()
     try:
         fd = os.pidfd_open(pid)
     except OSError:
         log("gave up: no pidfd for the tmux client")
         return False
-    deadline = time.monotonic() + timeout  # Later focus goes through tmux's client-focus-in hook.
+    deadline = None if timeout is None else time.monotonic() + timeout
     try:
         root.change_attributes(event_mask=X.PropertyChangeMask)
         while active() != window:
             if not d.pending_events():
-                ready, _, _ = select.select([d.fileno(), fd], [], [], max(0, deadline - time.monotonic()))
+                wait = None if deadline is None else max(0, deadline - time.monotonic())
+                ready, _, _ = select.select([d.fileno(), fd], [], [], wait)
                 if not ready or fd in ready:
                     log(f"gave up: {'tmux client exited' if ready else 'not focused'} after {since(began)}")
                     return False
-            d.next_event()
+            try:
+                d.next_event()
+            except Exception:
+                return False
         log(f"focus arrived after {since(began)}")
         return True
     finally:
@@ -105,6 +121,7 @@ def main():
             log("skipped: client has no WINDOWID")
             return 0
     else:
+        window, restored = 0, False
         log_context = f"{args.mode} direct window {os.environ.get('WINDOWID', '-')}"
     try:
         with contextlib.redirect_stderr(io.StringIO()):  # python-xlib's .Xauthority warnings
@@ -134,32 +151,60 @@ def main():
         if not any(name == GHOSTTY_CLASS or name.startswith(GHOSTTY_CLASS + ".") for name in classes):
             log(f"skipped: not Ghostty {classes}")
             return 0
-        if start != window:
-            if not (args.on_attach and restored):
-                log("skipped: window not focused")
-                return 0
-            if not wait_for_focus(d, root, active, window, args.tmux_client):
-                return 0
-        start = window
     else:
         log(f"start: active {start}")
-    mods = {kc for codes in d.get_modifier_mapping() for kc in codes
-            if kc and d.keycode_to_keysym(kc, 0) not in LOCKS}
-    deadline = time.monotonic() + 1.0
-    while mods:
-        keymap = d.query_keymap()
-        if not any(keymap[kc // 8] >> (kc % 8) & 1 for kc in mods):
-            break
-        if time.monotonic() > deadline:
-            log("failed: modifiers still held after 1 s")
+
+    persistent = args.tmux_client is not None and args.on_attach and restored
+    key_wait = 5.0 if args.tmux_client is not None else 1.0
+    locks = {kc for codes in d.get_modifier_mapping() for kc in codes
+             if kc and d.keycode_to_keysym(kc, 0) in LOCKS}
+    checked_focus = False
+    while True:
+        if args.tmux_client is not None:
+            current = start if not checked_focus else active()
+            checked_focus = True
+            if current != window:
+                if args.on_attach and not restored:
+                    log("skipped: window not focused")
+                    return 0
+                timeout = None if persistent else 0.5
+                if not wait_for_focus(d, root, active, window, args.tmux_client, timeout=timeout):
+                    return 0
+            start = window
+        deadline = time.monotonic() + key_wait
+        timed_out = False
+        while keys_held(d.query_keymap(), locks):
+            if time.monotonic() > deadline:
+                log(f"failed: keys still held after {key_wait:g} s")
+                timed_out = True
+                break
+            time.sleep(0.01)
+        if timed_out:
+            if persistent:
+                try:
+                    os.kill(args.tmux_client, 0)
+                except OSError:
+                    return 0
+                time.sleep(0.1)
+                continue
             return 1
-        time.sleep(0.01)
-    if active() != start:
-        log("failed: focus moved before sending")
-        return 1
-    if keyboard_grabbed(d, root):
-        log("failed: keyboard grabbed")
-        return 1
+        if active() != start:
+            log("failed: focus moved before sending")
+            if persistent:
+                continue
+            return 1
+        if keyboard_grabbed(d, root):
+            log("failed: keyboard grabbed")
+            if persistent:
+                try:
+                    os.kill(args.tmux_client, 0)
+                except OSError:
+                    return 0
+                time.sleep(0.2)
+                continue
+            return 1
+        break
+
     codes = [d.keysym_to_keycode(XK.string_to_keysym(name))
              for name in ("Control_L", "Alt_L", "Shift_L", KEYS[args.mode])]
     if 0 in codes:

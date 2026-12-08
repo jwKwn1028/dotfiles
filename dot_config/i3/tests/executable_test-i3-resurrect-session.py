@@ -3,6 +3,7 @@
 
 from contextlib import contextmanager
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -95,6 +96,8 @@ class SessionTests(unittest.TestCase):
         self.browser_tree = None
         self.session.rpc = self.rpc
         self.session.child = self.child
+        self.session.run_children = lambda action, jobs: [self.child(action, state, meta, group, **options)
+                                                          for state, meta, group, options in jobs]
         self.session.polybar = self.polybar
 
     def polybar(self, function):
@@ -841,6 +844,49 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(self.rpc_calls, [])
 
 
+class ParallelChildrenTests(unittest.TestCase):
+    """Run child processes with a stub group script."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        script = self.root / "group.sh"
+        script.write_text('group=${1#--group=}\necho $$ >"$PID_DIR/$group"\n'
+                          'case $group in\n  F) sleep 0.2; echo "F broke" >&2; exit 1 ;;\n  S) sleep 30 ;;\n'
+                          '  *) sleep 0.5 ;;\nesac\necho "saved $group"\n')
+        for patcher in (patch.object(module, "source_path", lambda name: script),
+                        patch.dict(os.environ, PID_DIR=str(self.root), XDG_RUNTIME_DIR=str(self.root),
+                                   I3SOCK=str(self.root / "i3.sock"))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.session = module.Session()
+
+    def jobs(self, *groups):
+        return [(self.root, self.root, group, {}) for group in groups]
+
+    def test_groups_run_at_once_and_report_in_order(self):
+        started = time.monotonic()
+        self.assertEqual(self.session.run_children("save", self.jobs("A", "B")), ["saved A", "saved B"])
+        self.assertLess(time.monotonic() - started, 0.95)  # Sequential saves take at least 1 s.
+
+    def test_a_later_failure_stops_an_earlier_group_too(self):
+        started = time.monotonic()
+        with self.assertRaisesRegex(GroupError, "Group F: F broke"):
+            self.session.run_children("save", self.jobs("S", "F"))
+        self.assertLess(time.monotonic() - started, 5)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int((self.root / "S").read_text()), 0)
+
+    def test_a_failure_stops_the_other_groups(self):
+        started = time.monotonic()
+        with self.assertRaisesRegex(GroupError, "Group F: F broke"):
+            self.session.run_children("save", self.jobs("F", "S"))
+        self.assertLess(time.monotonic() - started, 5)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int((self.root / "S").read_text()), 0)
+
+
 class ControllerSessionTests(unittest.TestCase):
     def setUp(self):
         self.owner = [os.getpid(), process_identity(os.getpid())]
@@ -1221,6 +1267,18 @@ class PlaceholderRestoreTests(unittest.TestCase):
         self.restore.claim_placeholders = claim
         self.restore.cleanup_placeholders(self.operation)
         self.assertEqual(handled, [self.slot.ipc_data])
+        self.controller.command.assert_not_called()
+
+    def test_a_kill_reports_placeholders_it_could_not_retire_as_left_open(self):
+        @contextmanager
+        def claim(placeholders):
+            yield self.tree(self.temporary), {self.slot.id: self.temporary}
+
+        self.restore.claim_placeholders = claim
+        other = self.container(21, 201, 4, swallows=[{"instance": "^unclaimable$"}])
+        with patch("sys.stderr", new=io.StringIO()) as stderr:
+            self.restore.retire_placeholders([self.slot.ipc_data, other.ipc_data])
+        self.assertEqual(stderr.getvalue(), "Kill: left 1 layout placeholder(s) open\n")
         self.controller.command.assert_not_called()
 
     def test_timed_out_cleanup_retries_after_release_and_controller_restart(self):

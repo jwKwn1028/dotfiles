@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Take one process snapshot for tmux-resurrect.
+# shellcheck disable=SC2154 # Plugin variables.
+CURRENT_DIR="$HOME/.tmux/plugins/tmux-resurrect/scripts"
+save="$CURRENT_DIR/save.sh"
+
+# tmux-resurrect cff343c
+if ! (cd "$CURRENT_DIR" && sha256sum --check --status) 2>/dev/null <<'PIN'
+987dee1b48f38498ad06bdd0bf7bba763cd2422ec807b8cba1388692025b07ff  save.sh
+9c2ec8a6741bc16d5eca21933c98190775b579e8bf5f7c8f8cce833b04ff52de  helpers.sh
+6d58958f561c40ebe08be33a3f10e176f124828758c909cc4ef536fe27e4683f  variables.sh
+e5b08ebde7803faf441a262d9e3743f39c4f2c76b66140b9d09ba04e40a9abcf  spinner_helpers.sh
+PIN
+then
+    exec "$save" "$@"
+fi
+# Associative arrays require Bash 4.
+(( BASH_VERSINFO[0] >= 4 )) || exec "$save" "$@"
+
+# shellcheck disable=SC1090
+if ! source <(sed '1,3d; $d' "$save") || ! declare -F main >/dev/null; then
+    exec "$save" "$@"
+fi
+
+if [[ $(get_tmux_option "$save_command_strategy_option" "$default_save_command_strategy") == ps ]]; then
+    declare -A pane_children=()
+    while IFS= read -r line; do
+        line=${line#"${line%%[! ]*}"}
+        ppid=${line%% *}
+        [[ -n ${pane_children[$ppid]+x} ]] || pane_children[$ppid]=${line#* }
+    done < <(ps -ao ppid,args)
+    # Keep the first child command in each single-line pane record.
+    pane_full_command() {
+        printf '%s\n' "${pane_children[$1]-}"
+    }
+fi
+
+main

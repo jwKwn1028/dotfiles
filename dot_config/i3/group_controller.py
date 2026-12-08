@@ -111,6 +111,17 @@ class Controller:
             raise GroupError("No active outputs")
         return outputs[0].name if slot <= 2 or len(outputs) == 1 else outputs[1].name
 
+    def kill_windows(self, workspaces, keep_class=None):
+        placeholders, windows = [], []
+        for ws in workspaces:
+            for con in ws.leaves():
+                if con.window and (keep_class is None or con.window_class != keep_class):
+                    (placeholders if con.ipc_data.get("swallows") else windows).append(con)
+        if placeholders and self.restore:
+            self.restore.retire_placeholders([con.ipc_data for con in placeholders])
+        if windows:
+            self.command("; ".join(f"[con_id={con.id}] kill" for con in windows))
+
     def workspace(self, group, slot, tree=None):
         target = number(group, slot, self.groups)
         return next((ws for ws in (tree or self.tree()).workspaces() if ws.num == target), None)
@@ -466,7 +477,7 @@ class Controller:
                 return False
             ws = self.workspace(group, int(values["value"]))
             if ws:
-                self.command(f"[workspace={exact(ws.name)}] kill")
+                self.kill_windows([ws])
             self.command('mode "default"')
             self.state.pop("kill_group", None)
         elif action in ("kill-group", "kill-all-groups"):
@@ -474,12 +485,9 @@ class Controller:
             if scope is None or (action == "kill-group" and scope != group):
                 self.cleanup_mode()
                 return False
-            windows = [con.id for ws in self.tree().workspaces()
-                       if identity(ws.num, self.groups) and
-                       (action == "kill-all-groups" or identity(ws.num, self.groups)[0] == group)
-                       for con in ws.leaves() if con.window and con.window_class != SCRATCH_CLASS]
-            if windows:
-                self.command("; ".join(f"[con_id={con_id}] kill" for con_id in windows))
+            self.kill_windows([ws for ws in self.tree().workspaces() if identity(ws.num, self.groups) and
+                               (action == "kill-all-groups" or identity(ws.num, self.groups)[0] == group)],
+                              keep_class=SCRATCH_CLASS)
             self.state.pop("kill_group", None)
         elif action in ("direction", "output"):
             con, ws, source = self.focused_window()
