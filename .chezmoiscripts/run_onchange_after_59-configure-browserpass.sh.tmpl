@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+{{ $class := "desktop" -}}
+{{ if hasKey . "class" }}{{ $class = .class }}{{ end -}}
+{{ if and (eq .chezmoi.os "linux") (eq $class "desktop") (hasKey .packages.browserpass .chezmoi.arch) -}}
+set -euo pipefail
+
+readonly host="$HOME/.local/lib/browserpass/browserpass-native"
+readonly zen_app="$HOME/.var/app/app.zen_browser.zen"
+readonly helium_hosts="$HOME/.config/net.imput.helium/NativeMessagingHosts"
+readonly manifest=com.github.browserpass.native.json
+
+if [[ ! -x "$host" ]]; then
+    echo "Browserpass native host is missing: $host" >&2
+    exit 1
+fi
+
+write_file() (
+    local dest="$1" mode="$2" tmp
+    mkdir -p -- "${dest%/*}"
+    tmp=$(mktemp "${dest}.XXXXXX")
+    trap 'rm -f -- "$tmp"' EXIT
+    cat >"$tmp"
+    chmod "$mode" -- "$tmp"
+    mv -fT -- "$tmp" "$dest"
+)
+
+write_file "$zen_app/.zen/browserpass-native-host" 0755 <<'SHIM'
+#!/usr/bin/env sh
+# Gecko starts in a Flatpak-only directory.
+exec /usr/bin/flatpak-spawn --host --directory="$HOME" "$HOME/.local/lib/browserpass/browserpass-native" "$@"
+SHIM
+
+write_file "$zen_app/.mozilla/native-messaging-hosts/$manifest" 0644 <<'ZEN'
+{
+    "name": "com.github.browserpass.native",
+    "description": "Browserpass native messaging host",
+    "path": {{ joinPath .chezmoi.homeDir ".zen/browserpass-native-host" | toJson }},
+    "type": "stdio",
+    "allowed_extensions": ["browserpass@maximbaz.com"]
+}
+ZEN
+
+write_file "$helium_hosts/$manifest" 0644 <<'HELIUM'
+{
+    "name": "com.github.browserpass.native",
+    "description": "Browserpass native messaging host",
+    "path": {{ joinPath .chezmoi.homeDir ".local/lib/browserpass/browserpass-native" | toJson }},
+    "type": "stdio",
+    "allowed_origins": [
+        "chrome-extension://naepdomgkenhinolocfifgehidddafch/",
+        "chrome-extension://cbfnbkdnigbahbkcikfppmaonggdbcpa/",
+        "chrome-extension://pjmbgaakjkbhpopmakjoedenlfdmcdgm/",
+        "chrome-extension://klfoddkbhleoaabpmiigbmpbjfljimgb/"
+    ]
+}
+HELIUM
+{{- end }}

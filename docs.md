@@ -99,6 +99,7 @@ without creating that target directory. Order:
 | `after_35` | Pinned Yazi plugins; retries when ya is available. |
 | `after_40` | Zsh login shell (password prompt). |
 | `after_50` | Fonts. |
+| `after_58/59` | Browserpass for Zen and Helium. |
 | `after_60/62/65/70` | Browser/mail profiles. |
 | `after_90/91/92` | X11 input, TLP, screenshot path. |
 | `after_93/94` | Lid policy, GTK/XFConf, Thunar folder settings. |

@@ -1,6 +1,11 @@
 {{- if eq .chezmoi.os "linux" -}}
 {{- $distro := .chezmoi.osRelease.id -}}
 {{- if or (eq $distro "linuxmint") (eq $distro "ubuntu") (eq $distro "debian") -}}
+{{- $base := index .chezmoi.osRelease "ubuntuCodename" | default "" -}}
+{{- if and (eq $distro "ubuntu") (not $base) -}}
+{{- $base = index .chezmoi.osRelease "versionCodename" | default "" -}}
+{{- end -}}
+{{- $ubuntuNobleOrResolute := and (or (eq $distro "linuxmint") (eq $distro "ubuntu")) (or (eq $base "noble") (eq $base "resolute")) -}}
 #!/usr/bin/env bash
 {{ $class := "desktop" -}}
 {{ if hasKey . "class" }}{{ $class = .class }}{{ end -}}
@@ -29,6 +34,11 @@ packages=(
 {{- range .packages.apt.common }}
     {{ . | quote }}
 {{- end }}
+{{- if not $ubuntuNobleOrResolute }}
+{{- range .packages.apt.legacy_common }}
+    {{ . | quote }}
+{{- end }}
+{{- end }}
 )
 
 # Runtime gate: class/desktopProfile do not encode "has a battery".
@@ -46,6 +56,11 @@ fi
 packages+=(
 {{- range .packages.apt.desktop }}
     {{ . | quote }}
+{{- end }}
+{{- if $ubuntuNobleOrResolute }}
+{{- range .packages.apt.ubuntu_base_desktop }}
+    {{ . | quote }}
+{{- end }}
 {{- end }}
 )
 {{- end }}

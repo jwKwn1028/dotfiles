@@ -3,20 +3,14 @@
 {{ if hasKey . "class" }}{{ $class = .class }}{{ end -}}
 {{ $ntpBg := joinPath .chezmoi.sourceDir "dot_local/share/helium-newtab/background.jpg" -}}
 {{ $prefsPath := joinPath .chezmoi.homeDir ".config/net.imput.helium/Default/Preferences" -}}
-# Merges the publishable subset of Helium's Chromium preferences into its
-# profile. Helium keeps settings, browsing data and identity in one JSON blob,
-# so the profile stays local (.chezmoiignore) and only UI chrome layout, theme,
-# fonts, languages, and the search/newtab/download/spellcheck toggles are carried in Git. Also
-# installs the new-tab background and links the browserpass messaging host.
-# Deliberately excluded and not to be added: signin/sync/gcm, password_manager,
+# Merge shareable Helium preferences and install the new-tab background.
+# Keep signin/sync/gcm, password_manager,
 # autofill, extensions, profile.content_settings, media.device_id_salt,
-# enterprise_profile_guid, session/window state, and every counter or timestamp.
+# enterprise_profile_guid, session/window state, and counters/timestamps local.
 #
-# Keys must also stay out of Chromium's MAC-protected "tracked preferences"
-# (protection.macs): writing one from outside invalidates its MAC and Helium
-# resets it on next launch -- so homepage, session.restore_on_startup,
-# show_home_button, default_search_provider_data and extensions.settings are off
-# limits. run_onchange_ with the prefs inlined, so editing them re-triggers it.
+# Chromium resets externally edited MAC-protected preferences. Skip homepage,
+# session.restore_on_startup, show_home_button, default_search_provider_data,
+# and extensions.settings.
 # Preferences profile state: {{ if lstat $prefsPath }}present{{ else }}missing{{ end }}
 # New-tab background state: {{ if lstat $ntpBg }}{{ include $ntpBg | sha256sum }}{{ else }}missing{{ end }}
 set -euo pipefail
@@ -33,22 +27,12 @@ case "${1:-}" in
 esac
 
 readonly prefs={{ $prefsPath | quote }}
-readonly nmh_link={{ joinPath .chezmoi.homeDir ".config/net.imput.helium/NativeMessagingHosts/com.github.browserpass.native.json" | quote }}
-readonly nmh_target="/etc/chromium/native-messaging-hosts/com.github.browserpass.native.json"
 readonly ntp_bg_src={{ joinPath .chezmoi.homeDir ".local/share/helium-newtab/background.jpg" | quote }}
 readonly ntp_bg_dest={{ joinPath .chezmoi.homeDir ".config/net.imput.helium/Default/background.jpg" | quote }}
 
 if [[ ! -f "$prefs" ]]; then
     echo "Helium has not created a profile yet; skipping preference configuration."
     exit 0
-fi
-
-# Helium reads Chromium's per-user host directory, which webext-browserpass does
-# not populate; only the /etc manifest it ships is packaged.
-if (( dry_run == 0 )) && [[ -f "$nmh_target" ]] && [[ "$(readlink -- "$nmh_link" 2>/dev/null)" != "$nmh_target" ]]; then
-    mkdir -p -- "${nmh_link%/*}"
-    ln -sfn -- "$nmh_target" "$nmh_link"
-    echo "Linked browserpass native messaging host."
 fi
 
 # New-tab background, paired with ntp.custom_background_local_to_device below.

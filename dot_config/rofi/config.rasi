@@ -1,6 +1,6 @@
 /* One look for every mode: spotlight.rasi carries theme, font, and matching. */
 configuration {
-  modi: "drun,run,window";
+  modes: "drun,run,window";
   show-icons: true;
   drun-display-format: "{name}";
   /* pkexec refuses a dead parent, and rofi exits after launching. sh waits;

@@ -1,0 +1,27 @@
+{{- $class := "desktop" -}}
+{{- if hasKey . "class" }}{{ $class = .class }}{{ end -}}
+{{- if and (eq .chezmoi.os "linux") (eq $class "desktop") -}}
+{{- $host := .packages.browserpass -}}
+{{- if hasKey $host .chezmoi.arch -}}
+{{- $build := index $host .chezmoi.arch -}}
+{{- $asset := printf "browserpass-%s-%s" $build.arch $host.version -}}
+#!/usr/bin/env bash
+set -euo pipefail
+
+url={{ printf "%s/v%s/%s.tar.gz" $host.url $host.version $asset | quote }}
+sha256={{ $build.sha256 | quote }}
+member={{ printf "%s/browserpass-%s" $asset $build.arch | quote }}
+destination="$HOME/.local/lib/browserpass"
+
+install -d -- "$destination"
+work=$(mktemp -d "$destination/.install.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+
+cd "$work"
+curl --fail --location --silent --show-error --retry 2 --output browserpass.tar.gz "$url"
+printf '%s  browserpass.tar.gz\n' "$sha256" | sha256sum --check
+tar -xOf browserpass.tar.gz -- "$member" > browserpass-native
+chmod 0755 -- browserpass-native
+mv -fT -- browserpass-native "$destination/browserpass-native"
+{{- end }}
+{{- end }}

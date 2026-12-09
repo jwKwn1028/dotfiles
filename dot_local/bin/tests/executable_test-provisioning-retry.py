@@ -105,10 +105,64 @@ class ProvisioningTests(unittest.TestCase):
         installer = SCRIPTS / "run_once_before_10-install-apt-packages.sh.tmpl"
         self.assertIn("range .packages.apt.desktop", installer.read_text())
 
+    def test_archive_and_appimage_packages_follow_ubuntu_base(self):
+        script = "run_once_before_10-install-apt-packages.sh"
+        cases = (
+            ("linuxmint", "noble", "zena", "desktop", True),
+            ("linuxmint", "resolute", "adrien", "desktop", True),
+            ("ubuntu", None, "resolute", "desktop", True),
+            ("ubuntu", None, "jammy", "desktop", False),
+            ("debian", None, "bookworm", "desktop", False),
+            ("linuxmint", None, "unknown", "desktop", False),
+            ("linuxmint", "noble", "zena", "server", True),
+        )
+        for distro, ubuntu_codename, version_codename, machine_class, noble_or_resolute in cases:
+            with self.subTest(distro=distro, base=ubuntu_codename, version=version_codename,
+                              machine_class=machine_class):
+                self.render(machine_class, script_name=script, data={"chezmoi": {"osRelease": {
+                    "id": distro, "ubuntuCodename": ubuntu_codename, "versionCodename": version_codename,
+                }}})
+                rendered = (self.source / ".chezmoiscripts" / script).read_text()
+                self.assertIn('"7zip"', rendered)
+                self.assertEqual('"p7zip-full"' in rendered, not noble_or_resolute)
+                self.assertEqual('"libfuse2t64"' in rendered, noble_or_resolute and machine_class == "desktop")
+
     def test_codex_parser_dependencies(self):
         self.assertTrue({"python3", "python3-tomlkit"} <= set(self.packages["apt"]["common"]))
         merger = ROOT / "private_dot_codex/modify_private_config.toml"
         self.assertEqual(merger.read_text().splitlines()[0], "#!/usr/bin/python3")
+
+    def test_browserpass_replaces_the_legacy_helium_link(self):
+        home = self.destination
+        manifest = "com.github.browserpass.native.json"
+        helium = home / ".config/net.imput.helium/NativeMessagingHosts" / manifest
+        helium.parent.mkdir(parents=True)
+        legacy = self.root / manifest
+        legacy.write_text('{"legacy": true}\n')
+        helium.symlink_to(legacy)
+        self.render(script_name="run_onchange_after_59-configure-browserpass.sh", data={
+            "chezmoi": {"os": "linux", "arch": "amd64", "homeDir": str(home)},
+        })
+
+        result = self.apply()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(helium.is_symlink())
+
+        host = home / ".local/lib/browserpass/browserpass-native"
+        host.parent.mkdir(parents=True)
+        host.write_text("#!/bin/sh\nexit 0\n")
+        host.chmod(0o755)
+        result = self.apply()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(helium.is_symlink())
+        self.assertEqual(json.loads(legacy.read_text()), {"legacy": True})
+        self.assertEqual(json.loads(helium.read_text())["path"], str(host))
+
+        zen_app = home / ".var/app/app.zen_browser.zen"
+        zen_manifest = zen_app / ".mozilla/native-messaging-hosts" / manifest
+        self.assertEqual(json.loads(zen_manifest.read_text())["path"],
+                         str(home / ".zen/browserpass-native-host"))
+        self.assertTrue(os.access(zen_app / ".zen/browserpass-native-host", os.X_OK))
 
     def test_failed_install_retries_until_success(self):
         self.render()
@@ -162,6 +216,7 @@ printf '%s\\n' "$*" >> "$ATTEMPT_LOG"
                     data={"desktopProfile": "linuxmint-i3-x11", "packages": {"apt": {
                         "ppas": ["ppa:present/one", "ppa:absent/two"],
                         "common": ["a", "b"], "laptop": [], "desktop": ["c"], "i3_x11": ["d"],
+                        "legacy_common": [], "ubuntu_base_desktop": [],
                     }}})
         return sources
 

@@ -17,22 +17,23 @@ common = [
     "helix",
     "bat", "btop", "htop", "fastfetch",
     "fd-find", "fzf", "ripgrep", "jq", "tree",
-    "unzip", "zip", "7zip", "p7zip-full", "bzip2", "gzip",
+    "unzip", "zip", "7zip", "bzip2", "gzip",
     "nodejs", "pipx",
     "python3", "python3-tomlkit",
     "ranger",
-    # Host half of the browserpass integration below; must not drift from it.
+    # Browserpass password store.
     "pass",
     # Required for repository script checks.
     "shellcheck",
 ]
 
+legacy_common = ["p7zip-full"]  # 7z on older bases.
+ubuntu_base_desktop = ["libfuse2t64"]  # Helium AppImage.
+
 # Installed for class == "desktop" on any profile.
 desktop = [
     "flatpak",
     "librocm-smi64-1",
-    # Browserpass host for Zen and Helium; after_60/after_70 wire the manifests.
-    "webext-browserpass",
     # hxp watcher and Typst search.
     "inotify-tools", "poppler-utils",
     # Pandoc PDF conversion.
@@ -84,6 +85,12 @@ version = "1.4.0"
 legacy_ppa = "ppa:mkasberg/ghostty-ubuntu"
 amd64 = { arch = "x86_64", sha256 = "50ad4f8b54a01e7d41426e7d12ffae9c88aa1c516ac140755e2bca596e1d2ae6" }
 arm64 = { arch = "aarch64", sha256 = "932e21c671c215e6140633027acb4e8705cef3377d335202211c32d88b5bf506" }
+
+[packages.browserpass]
+url = "https://github.com/browserpass/browserpass-native/releases/download"
+version = "3.1.2"
+amd64 = { arch = "linux64", sha256 = "0a2dfba131deb71553a49dd94c16a7b848935e9a055ecfc26b6d6fe5c8189e2a" }
+arm64 = { arch = "arm64", sha256 = "cf8c053ebc5314be9fdda7861a3510c6697d8dd6837323992e865921ff57fb3f" }
 
 [packages.fonts]
 # Document fonts for after_50; specs are FAMILY=GLOB.
