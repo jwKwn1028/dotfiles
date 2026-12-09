@@ -11,9 +11,90 @@ if [ -d "$file" ]; then
   exec ls -la -- "$file"
 fi
 
-case $(printf '%s' "$file" | tr '[:upper:]' '[:lower:]') in
-  *.csv|*.tsv|*.json|*.jsonl|*.ndjson|*.xls|*.xlsx|*.sqlite|*.sqlite3|*.db|*.db3|*.parquet)
-    if command -v vd >/dev/null 2>&1; then
+# vd loads whole files and bat whole lines.
+max=4194304
+
+preview_table() {
+  python3 - "$@" <<'PY'
+import csv
+from itertools import islice
+import subprocess
+import sys
+
+
+class PreviewLimit(Exception):
+    pass
+
+
+def bounded_lines(source, remaining):
+    while line := source.readline(remaining + 1):
+        if len(line) > remaining:
+            raise PreviewLimit
+        remaining -= len(line)
+        yield line
+
+
+def csv_records(lines, limit):
+    pending = []
+
+    def text_lines():
+        for line in lines:
+            if not line.startswith(b"#"):
+                pending.append(line)
+                yield line.decode("latin1")
+
+    csv.field_size_limit(limit)
+    reader = csv.reader(text_lines(), skipinitialspace=True)
+    while True:
+        try:
+            next(reader)
+        except StopIteration:
+            return
+        except csv.Error:
+            pass  # VisiData reports malformed records.
+        yield b"".join(pending)
+        pending.clear()
+
+
+file, filetype, limit = sys.argv[1:]
+limit = int(limit)
+prefix = bytearray()
+try:
+    source = open(file, "rb")
+except OSError as error:
+    sys.exit(str(error))
+
+with source:
+    lines = bounded_lines(source, limit)
+    if filetype == "csv":
+        records = csv_records(lines, limit)
+    elif filetype == "tsv":
+        records = (line for line in lines if line.rstrip(b"\r\n"))
+    else:
+        records = (line for line in lines if line.strip() and not line.startswith((b"#", b"//")))
+
+    try:
+        for record in islice(records, 201):
+            prefix.extend(record)
+    except PreviewLimit:
+        if not prefix:
+            print("Preview limit reached before the first complete record.")
+            sys.exit(0)
+
+subprocess.run(["vd", "--batch", "-f", filetype, "-o", "-", "-"], input=prefix, stderr=subprocess.DEVNULL)
+PY
+}
+
+lower=$(printf '%s' "$file" | tr '[:upper:]' '[:lower:]')
+case $lower in
+  *.csv|*.tsv|*.jsonl|*.ndjson)
+    if command -v vd >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+      preview_table "$file" "${lower##*.}" "$max" | sed -n '1,200p'
+      exit 0
+    fi
+    ;;
+  *.json|*.xls|*.xlsx|*.sqlite|*.sqlite3|*.db|*.db3|*.parquet)
+    if command -v vd >/dev/null 2>&1 && [ "$(wc -c <"$file")" -le "$max" ]; then
       vd --batch -o - -- "$file" 2>/dev/null | sed -n '1,200p'
       exit 0
     fi
@@ -25,9 +106,9 @@ case $(printf '%s' "$file" | tr '[:upper:]' '[:lower:]') in
 esac
 
 if command -v bat >/dev/null 2>&1; then
-  exec bat --color=always --style=numbers --line-range=:500 -- "$file"
+  head -c "$max" -- "$file" | bat --file-name="$file" --color=always --style=numbers --line-range=:500
 elif command -v batcat >/dev/null 2>&1; then
-  exec batcat --color=always --style=numbers --line-range=:500 -- "$file"
+  head -c "$max" -- "$file" | batcat --file-name="$file" --color=always --style=numbers --line-range=:500
 else
-  sed -n '1,500p' -- "$file"
+  head -c "$max" -- "$file" | head -n 500
 fi

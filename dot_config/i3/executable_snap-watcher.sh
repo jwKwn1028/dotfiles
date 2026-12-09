@@ -196,7 +196,7 @@ rebalance_workspace_snaps() {
 }
 
 handle_close() {
-  local line="$1" was_snap closed_id tree ws_ids ws_id
+  local line="$1" was_snap closed_id tree snapped
 
   was_snap=$(jq -r '(.container.marks // []) | map(select(test("^_snap_(full|left|right|up|down|ul|ur|dl|dr)$"))) | length' <<<"$line" 2>/dev/null)
   [ "${was_snap:-0}" = "0" ] && return
@@ -206,18 +206,18 @@ handle_close() {
   sleep 0.05
 
   tree=$(i3-msg -t get_tree)
-  ws_ids=$(jq -r '[.. | objects | select(.type? == "workspace")] | .[].id' <<<"$tree")
 
-  for ws_id in $ws_ids; do
-    jq -r --argjson ws "$ws_id" --argjson xid "$closed_id" '
-      [.. | objects | select(.type? == "workspace" and .id == $ws)][0] // empty |
-      [.. | objects | select((.id? // 0) != $xid and (.window? // null) != null)] |
-      .[] |
+  # One line per workspace with snapped windows: "id region,id region".
+  while IFS= read -r snapped; do
+    printf '%s\n' "${snapped//,/$'\n'}" | rebalance_workspace_snaps
+  done < <(jq -r --argjson xid "$closed_id" '
+    .. | objects | select(.type? == "workspace") |
+    [.. | objects | select((.id? // 0) != $xid and (.window? // null) != null) |
       .id as $id |
       [(.marks // [])[] | select(test("^_snap_(full|left|right|up|down|ul|ur|dl|dr)$")) | sub("^_snap_"; "")] as $snaps |
       select($snaps | length > 0) |
-      "\($id) \($snaps[0])"' <<<"$tree" | rebalance_workspace_snaps
-  done
+      "\($id) \($snaps[0])"] |
+    select(length > 0) | join(",")' <<<"$tree")
 }
 
 while true; do

@@ -21,7 +21,7 @@ if _have eza; then
   _auto_ls() {
     emulate -L zsh
     [[ -t 1 ]] || return
-    local -a entries=(*(N))
+    local -a entries=(*(NoN))
     (( $#entries && $#entries <= AUTO_LS_MAX )) || return
     # Without a path, eza reads piped stdin.
     eza --color=auto --icons .
