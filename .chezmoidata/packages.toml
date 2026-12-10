@@ -118,6 +118,15 @@ apps = [
     { package = "i3-resurrect==1.4.5", bin = "i3-resurrect" },
 ]
 
+[packages.uv]
+# Installer version; tools run on uv-managed Python. bin is the idempotency check.
+version = "0.13.13"
+tools = [
+    # Helix's Python language servers and formatter.
+    { package = "ruff", bin = "ruff" },
+    { package = "ty", bin = "ty" },
+]
+
 [packages.cargo]
 # Rust crates: skip when `bin` is on PATH.
 

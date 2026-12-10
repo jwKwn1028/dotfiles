@@ -8,7 +8,7 @@
 {{- end -}}
 {{- if hasKey . "desktopProfile" -}}{{- $desktopProfile = .desktopProfile -}}{{- end -}}
 #!/usr/bin/env bash
-# Installs pipx apps, Rust tools, Starship, zoxide, and Miniconda.
+# Installs pipx apps, uv tools, Rust tools, Starship, zoxide, and Miniconda.
 set -euo pipefail
 failed=0
 
@@ -30,6 +30,20 @@ fi
 {{ else -}}
 echo "  profile is not linuxmint-i3-x11; skipping desktop pipx apps"
 {{ end }}
+# --- uv and its tools ---
+if ! command -v uv >/dev/null 2>&1; then
+    echo "  installing uv {{ .packages.uv.version }}..."
+    curl -LsSf {{ printf "https://astral.sh/uv/%s/install.sh" .packages.uv.version | quote }} | env UV_NO_MODIFY_PATH=1 sh
+fi
+uv=$(command -v uv || printf '%s' "$HOME/.local/bin/uv")
+{{- range .packages.uv.tools }}
+if command -v {{ .bin | quote }} >/dev/null 2>&1; then
+    echo "  {{ .bin }} already present; skipping uv tool {{ .package }}"
+elif ! "$uv" tool install --managed-python {{ .package | quote }}; then
+    echo "WARN: uv tool install {{ .package }} failed" >&2
+    failed=1
+fi
+{{- end }}
 
 # --- Rust toolchain (rustup) ---
 if ! command -v cargo >/dev/null 2>&1; then

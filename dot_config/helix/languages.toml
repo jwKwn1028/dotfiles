@@ -11,7 +11,7 @@ indent = { tab-width = 4, unit = "    " }
 
 [[language]]
 name = "python"
-language-servers = ["basedpyright", "ruff"]
+language-servers = ["ty", "ruff"]
 auto-format = false
 formatter = { command = "ruff", args = ["format", "--stdin-filename", "stdin.py", "-"] }
 
@@ -36,10 +36,9 @@ request = "attach"
 completion = [ { name = "port", default = "5678" } ]
 args = { host = "127.0.0.1", port = "{0}" }
 
-[language-server.basedpyright]
-command = "basedpyright-langserver"
-args = ["--stdio"]
-config = { python = { analysis = { typeCheckingMode = "basic", diagnosticSeverityOverrides = { reportOptionalMemberAccess = "none", reportOptionalSubscript = "none", reportOptionalCall = "none" } } } }
+[language-server.ty]
+command = "ty"
+args = ["server"]
 
 [language-server.ruff]
 command = "ruff"

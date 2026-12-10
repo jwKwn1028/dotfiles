@@ -283,7 +283,7 @@ fi
 printf '#!/bin/sh\\nexit 0\\n' > "$TEST_BIN/$binary"
 chmod +x "$TEST_BIN/$binary"
 ''')
-        for name in ("starship", "zoxide"):
+        for name in ("starship", "zoxide", "uv"):
             self.mock(name, "exit 0\n")
         (self.destination / "miniconda3").mkdir()
         self.render("server", script_name="run_once_after_30-install-cli-tools.sh",
@@ -304,6 +304,36 @@ chmod +x "$TEST_BIN/$binary"
         result = self.apply("1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.attempts()), 3)
+
+    def test_uv_tool_failure_retries(self):
+        self.env.update(TEST_BIN=str(self.bin))
+        self.mock("uv", '''
+printf '%s\\n' "$*" >> "$ATTEMPT_LOG"
+[ "$SIMULATE_FAILURE" = 0 ] || exit 42
+printf '#!/bin/sh\\nexit 0\\n' > "$TEST_BIN/retry-test-tool"
+chmod +x "$TEST_BIN/retry-test-tool"
+''')
+        for name in ("cargo", "starship", "zoxide"):
+            self.mock(name, "exit 0\n")
+        (self.destination / "miniconda3").mkdir()
+        self.render("server", script_name="run_once_after_30-install-cli-tools.sh", data={"packages": {
+            "cargo": {"registry": [], "git": []},
+            "uv": {"tools": [{"package": "retry-test-tool", "bin": "retry-test-tool"}]},
+        }})
+        result = self.apply("1")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("provisioning incomplete", result.stderr)
+        result = self.apply()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.bin / "retry-test-tool").is_file())
+        self.assertEqual(self.attempts(), ["tool install --managed-python retry-test-tool"] * 2)
+
+    def test_helix_python_commands_are_uv_tools(self):
+        languages = tomllib.loads((ROOT / "dot_config/helix/languages.toml").read_text())
+        python = next(language for language in languages["language"] if language["name"] == "python")
+        commands = {languages["language-server"][name]["command"] for name in python["language-servers"]}
+        commands.add(python["formatter"]["command"])
+        self.assertLessEqual(commands, {tool["bin"] for tool in self.packages["uv"]["tools"]})
 
     def test_registry_cargo_failure_retries(self):
         self.assert_cargo_retry("retry-test-registry")

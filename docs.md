@@ -95,7 +95,7 @@ without creating that target directory. Order:
 | `before_10` | Manifest apt packages/PPAs; externals follow. |
 | `after_05` | Git privacy hooks. |
 | `after_20` | Flatpaks. |
-| `after_30` | pipx, Rust/cargo, Starship, zoxide, Miniconda. |
+| `after_30` | pipx, uv tools, Rust/cargo, Starship, zoxide, Miniconda. |
 | `after_35` | Pinned Yazi plugins; retries when ya is available. |
 | `after_40` | Zsh login shell (password prompt). |
 | `after_50` | Fonts. |
