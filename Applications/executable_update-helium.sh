@@ -10,11 +10,7 @@ set -euo pipefail
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="imputnet/helium-linux"
 ARCH="x86_64"
-# Desktop files to keep in sync (local copy + the one installed in the app menu).
-DESKTOP_FILES=(
-    "$APP_DIR/helium.desktop"
-    "$HOME/.local/share/applications/helium.desktop"
-)
+DESKTOP_FILE="$HOME/.local/share/applications/helium.desktop"
 
 log() { printf '%s\n' "$*"; }
 err() { printf 'error: %s\n' "$*" >&2; }
@@ -182,16 +178,14 @@ mv -f "$tmp_path" "$new_path"
 tmp_path=
 log "Saved to $new_path"
 
-# --- Update helium.desktop files --------------------------------------------
-# Match any previous version (handles files that were out of sync).
-for desktop in "${DESKTOP_FILES[@]}"; do
-    [[ -f "$desktop" ]] || continue
+# --- Update helium.desktop --------------------------------------------------
+if [[ -f "$DESKTOP_FILE" ]]; then
     sed -i \
         -e "s|helium-[^/]*-$ARCH\.AppImage|$new_name|g" \
         -e "s|^X-AppImage-Version=.*|X-AppImage-Version=$latest_version|" \
-        "$desktop"
-    log "Updated $desktop"
-done
+        "$DESKTOP_FILE"
+    log "Updated $DESKTOP_FILE"
+fi
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
 fi

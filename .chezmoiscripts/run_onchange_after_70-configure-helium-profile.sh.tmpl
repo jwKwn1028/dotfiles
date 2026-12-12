@@ -3,14 +3,7 @@
 {{ if hasKey . "class" }}{{ $class = .class }}{{ end -}}
 {{ $ntpBg := joinPath .chezmoi.sourceDir "dot_local/share/helium-newtab/background.jpg" -}}
 {{ $prefsPath := joinPath .chezmoi.homeDir ".config/net.imput.helium/Default/Preferences" -}}
-# Merge shareable Helium preferences and install the new-tab background.
-# Keep signin/sync/gcm, password_manager,
-# autofill, extensions, profile.content_settings, media.device_id_salt,
-# enterprise_profile_guid, session/window state, and counters/timestamps local.
-#
-# Chromium resets externally edited MAC-protected preferences. Skip homepage,
-# session.restore_on_startup, show_home_button, default_search_provider_data,
-# and extensions.settings.
+# Merge shareable Helium prefs; skip MAC-protected ones, which Chromium resets.
 # Preferences profile state: {{ if lstat $prefsPath }}present{{ else }}missing{{ end }}
 # New-tab background state: {{ if lstat $ntpBg }}{{ include $ntpBg | sha256sum }}{{ else }}missing{{ end }}
 set -euo pipefail
@@ -35,7 +28,6 @@ if [[ ! -f "$prefs" ]]; then
     exit 0
 fi
 
-# New-tab background, paired with ntp.custom_background_local_to_device below.
 if (( dry_run == 0 )) && [[ -f "$ntp_bg_src" ]] && ! cmp -s "$ntp_bg_src" "$ntp_bg_dest"; then
     cp -f -- "$ntp_bg_src" "$ntp_bg_dest"
     echo "Updated new-tab background."
@@ -46,8 +38,7 @@ if ! command -v python3 >/dev/null 2>&1; then
     exit 1
 fi
 
-# Helium rewrites Preferences from memory on exit, so a merge applied while it
-# runs is silently discarded. Same guard as Applications/update-helium.sh.
+# Helium overwrites Preferences on exit.
 if (( dry_run == 0 )) && pgrep -f 'helium-.*\.AppImage|\.mount_[Hh]elium' >/dev/null 2>&1; then
     echo "Helium is running; close it and rerun chezmoi apply." >&2
     exit 1
@@ -59,8 +50,6 @@ import json, os, sys, tempfile
 path, dry_run = sys.argv[1], sys.argv[2] == "1"
 
 managed = {
-    # Helium's own window chrome: zen mode with a hidden top bar, vertical tabs
-    # on the left, and the toolbar buttons pared back to the menu.
     "helium": {
         "browser": {
             "layout": 2,
@@ -72,13 +61,16 @@ managed = {
             "show_extensions_button": False,
             "show_media_button": False,
             "show_menu_button": True,
+            "show_progress_bar": False,
             "show_reload_button": False,
             "show_vertical_tabs_collapse_button": False,
+            "show_zoom_indicator": False,
             "vertical_right_aligned": False,
             "zen_mode": True,
             "zen_mode_sidebar_pinned": False,
             "zen_mode_top_chrome_pinned": False,
         },
+        "omnibox": {"autocomplete": {"history_enabled": False}},
         "settings": {"behavior": {"vertical_collapse_shortcut": True}},
     },
     "vertical_tabs": {"collapsed_state": False, "uncollapsed_width": 200},
@@ -87,10 +79,12 @@ managed = {
         "custom_chrome_frame": False,
         "enable_spellchecking": False,
         "show_forward_button": False,
-        # Clear-browsing-data range: "all time".
-        "clear_data": {"time_period": 4},
-        # Accent theme, ARGB 0xff344fd0 as a signed int -- the blue the
-        # new-tab background is filled with.
+        "clear_data": {
+            "browsing_history_on_exit": True,
+            "download_history_on_exit": True,
+            "time_period": 4,  # all time
+        },
+        # ARGB 0xff344fd0, the new-tab blue.
         "theme": {"color_variant2": 1, "user_color2": -13348912},
     },
     "bookmark_bar": {
@@ -98,7 +92,6 @@ managed = {
         "show_tab_groups": False,
         "visibility_state": 2,
     },
-    # New tab page: no shortcut tiles, no background "inspiration" feed.
     "ntp": {
         "custom_background_inspiration": False,
         "custom_background_local_to_device": True,
@@ -111,7 +104,6 @@ managed = {
     "savefile": {"default_directory": {{ joinPath .chezmoi.homeDir "Downloads" | quote }}},
     "intl": {"selected_languages": "en-US,en"},
     "spellcheck": {"dictionaries": ["en-US"]},
-    # Fonts installed by run_once_after_50-install-fonts.
     "webkit": {
         "webprefs": {
             "fonts": {
@@ -189,8 +181,7 @@ if dry_run:
     print(f"Would update {len(changed)} Helium preference(s): {', '.join(changed)}")
     sys.exit(0)
 
-# Written atomically: a truncated Preferences file makes Helium discard the
-# whole profile and start over.
+# Atomic: a truncated Preferences resets the profile.
 directory = os.path.dirname(path)
 fd, temp = tempfile.mkstemp(dir=directory, prefix=".Preferences.")
 try:

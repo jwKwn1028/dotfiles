@@ -50,10 +50,9 @@ chmod +x "$MOCK_BIN/curl" "$MOCK_BIN/pgrep" "$MOCK_BIN/update-desktop-database"
 
 printf '%s' old >"$APP_DIR/helium-0.1.0-x86_64.AppImage"
 chmod 0755 "$APP_DIR/helium-0.1.0-x86_64.AppImage"
-for desktop in "$APP_DIR/helium.desktop" "$TEST_HOME/.local/share/applications/helium.desktop"; do
-    printf 'Exec=%s/helium-0.1.0-x86_64.AppImage %%U\nX-AppImage-Version=0.1.0\n' \
-        "$APP_DIR" >"$desktop"
-done
+desktop="$TEST_HOME/.local/share/applications/helium.desktop"
+printf 'Exec=%s/helium-0.1.0-x86_64.AppImage %%U\nX-AppImage-Version=0.1.0\n' \
+    "$APP_DIR" >"$desktop"
 printf '%s\n' '{"helium":{"browser":{"zen_mode_top_chrome_pinned":true}}}' \
     >"$TEST_HOME/.config/net.imput.helium/Default/Preferences"
 chmod 0600 "$TEST_HOME/.config/net.imput.helium/Default/Preferences"
@@ -77,7 +76,7 @@ env -u GITHUB_TOKEN \
     printf 'FAIL: old AppImage survived a successful update\n' >&2
     exit 1
 }
-grep -Fq 'helium-0.2.0-x86_64.AppImage' "$APP_DIR/helium.desktop" || {
+grep -Fq 'helium-0.2.0-x86_64.AppImage' "$desktop" || {
     printf 'FAIL: desktop file was not updated\n' >&2
     exit 1
 }

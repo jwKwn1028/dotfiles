@@ -1,16 +1,14 @@
-// Managed by chezmoi. Keep this file to portable, deliberate overrides only.
-// Do not add prefs.js state, profile IDs, account/sync data, extension records,
-// personal URLs, site permissions, or timestamps. Replayed into prefs.js at
-// every startup, so anything here wins over what the UI last wrote.
+// Managed by chezmoi; replayed over prefs.js at every startup.
+// Portable overrides only: no profile state, IDs, accounts, URLs or timestamps.
 
-// Startup behavior.
+// Startup.
 user_pref("browser.startup.homepage", "about:newtab");
 user_pref("browser.startup.page", 1);
 
-// Custom UI support.
+// userChrome.css support.
 user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
 
-// Zen UI behavior.
+// Zen UI.
 user_pref("zen.downloads.download-animation", false);
 user_pref("zen.library.enabled", true);
 user_pref("zen.mediacontrols.enabled", false);
@@ -19,7 +17,7 @@ user_pref("zen.urlbar.replace-newtab", true);
 user_pref("zen.view.compact.hide-tabbar", false);
 user_pref("zen.view.sidebar-expanded", true);
 
-// Zen chrome: square corners, no content inset, compact mode on at startup.
+// Zen chrome.
 user_pref("zen.tabs.show-newtab-vertical", false);
 user_pref("zen.theme.border-radius", 0);
 user_pref("zen.theme.content-element-separation", 0);
@@ -37,7 +35,7 @@ user_pref("zen.window-sync.enabled", false);
 user_pref("zen.workspaces.separate-essentials", false);
 user_pref("zen.workspaces.switch-animation-duration", 0);
 
-// URL bar: no suggestions of any kind, so keystrokes never leave the browser.
+// URL bar: no suggestions.
 user_pref("browser.urlbar.allowSearchSuggestionsForSimpleOrigins", false);
 user_pref("browser.urlbar.recentsearches.featureGate", false);
 user_pref("browser.urlbar.shortcuts.history", false);
@@ -66,7 +64,7 @@ user_pref("browser.urlbar.suggest.wikipedia", false);
 user_pref("browser.urlbar.suggest.yelp", false);
 user_pref("browser.urlbar.suggest.yelpRealtime", false);
 
-// New tab: empty, over the userContent.css wallpaper.
+// New tab: empty.
 user_pref("browser.newtabpage.activity-stream.feeds.system.topsites", false);
 user_pref("browser.newtabpage.activity-stream.improvesearch.topSiteSearchShortcuts", false);
 user_pref("browser.newtabpage.activity-stream.section.highlights.includeBookmarks", false);
@@ -75,9 +73,9 @@ user_pref("browser.newtabpage.activity-stream.section.highlights.includeVisited"
 user_pref("browser.newtabpage.activity-stream.showSearch", false);
 user_pref("browser.topsites.useRemoteSetting", false);
 
-// Privacy: clear history and form data at shutdown; keep cache and cookies.
+// Privacy: no history; keep cache and cookies.
 user_pref("browser.contentblocking.category", "standard");
-user_pref("privacy.clearHistory.formdata", true);
+user_pref("places.history.enabled", false);
 user_pref("privacy.clearOnShutdown_v2.cache", false);
 user_pref("privacy.clearOnShutdown_v2.cookiesAndStorage", false);
 user_pref("privacy.history.custom", true);
@@ -85,19 +83,15 @@ user_pref("privacy.sanitize.sanitizeOnShutdown", true);
 user_pref("privacy.sanitize.timeSpan", 0);
 user_pref("privacy.userContext.enabled", false);
 
-// No speculative fetching or DNS resolution.
+// No speculative networking.
 user_pref("network.dns.disablePrefetch", true);
 user_pref("network.http.speculative-parallel-limit", 0);
 user_pref("network.prefetch-next", false);
 
-// Firefox's own sidebar (not Zen's): right-hand side, static.
-user_pref("sidebar.animation.duration-ms", 0);
-user_pref("sidebar.animation.enabled", false);
-user_pref("sidebar.expandOnHover", false);
+// Firefox's sidebar on the right.
 user_pref("sidebar.position_start", false);
-user_pref("sidebar.visibility", "hide-on-close");
 
-// Interface chrome and prompts.
+// Interface.
 user_pref("accessibility.typeaheadfind.flashBar", 0);
 user_pref("browser.aboutConfig.showWarning", false);
 user_pref("browser.display.document_color_use", 0);
@@ -106,14 +100,14 @@ user_pref("browser.warnOnQuitShortcut", false);
 user_pref("dom.forms.autocomplete.formautofill", true);
 user_pref("layout.spellcheckDefault", 0);
 user_pref("media.videocontrols.picture-in-picture.video-toggle.enabled", false);
+user_pref("ui.prefersReducedMotion", 1);
 
 // Pairs with the seeded handlers.json.
 user_pref("browser.download.viewableInternally.typeWasRegistered.avif", true);
 user_pref("browser.download.viewableInternally.typeWasRegistered.jxl", true);
 user_pref("browser.download.viewableInternally.typeWasRegistered.webp", true);
 
-// Locale and fonts -- the one language-revealing block; drop it as a unit for a
-// locale-neutral profile. Keep font choices explicit for Korean and Western text.
+// Locale and fonts: the only language-revealing block.
 user_pref("browser.translations.automaticallyPopup", false);
 user_pref("browser.translations.neverTranslateLanguages", "ko");
 user_pref("font.default.ko", "serif");
