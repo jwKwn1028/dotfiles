@@ -7,13 +7,17 @@ from __future__ import annotations
 
 from contextlib import closing
 import ctypes
+import json
 import os
+from pathlib import Path
 import select
 import struct
 import sys
 
 from Xlib import X, display
 from Xlib.ext import shape
+
+from workspace_groups import GroupError, session_dir
 
 FILL = 0x4D4D4D4D
 IN_CLOSE_WRITE = 0x00000008
@@ -100,6 +104,19 @@ def argb_visual(screen):
     return None
 
 
+def current_fill():
+    override = os.environ.get("I3_WALLPAPER_STATE_DIR")
+    try:
+        root = Path(override) if override else session_dir()
+    except (GroupError, OSError):
+        return FILL
+    try:
+        value = json.loads((root / "wallpaper-theme.json").read_text(encoding="utf-8")).get("marker_fill")
+    except (OSError, ValueError):
+        return FILL
+    return value if type(value) is int and 0 <= value <= 0xFFFFFFFF else FILL
+
+
 def make_block(dsp):
     screen = dsp.screen()
     visual = argb_visual(screen)
@@ -108,7 +125,7 @@ def make_block(dsp):
     root = screen.root
     win = root.create_window(
         0, 0, 1, 1, 0, 32, X.InputOutput, visual,
-        background_pixel=FILL,
+        background_pixel=current_fill(),
         border_pixel=0,
         colormap=root.create_colormap(visual, X.AllocNone),
         override_redirect=True,
@@ -149,17 +166,23 @@ def main(argv):
                 return 1
 
             shown = None
+            fill = None
             while os.path.exists(state_path):
                 rect = read_rect(marker_path)
-                if rect != shown:
+                wanted_fill = current_fill()
+                if rect != shown or wanted_fill != fill:
                     shown = rect
                     if rect is None:
                         block.unmap()
                     else:
+                        if wanted_fill != fill:
+                            block.change_attributes(background_pixel=wanted_fill)
+                            fill = wanted_fill
                         x, y, width, height = rect
                         block.configure(x=x, y=y, width=width, height=height,
                                         stack_mode=X.Above)
                         block.map()
+                        block.clear_area(0, 0, 0, 0)
                     dsp.sync()
                 watcher.wait(dsp)
         finally:

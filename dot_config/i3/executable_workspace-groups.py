@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import select
 import shlex
 import signal
 import socket
@@ -18,7 +19,7 @@ import sys
 import threading
 import time
 
-from workspace_groups import GroupError, identity, request, session_dir, socket_path, source_path, subscribe
+from workspace_groups import DirWatch, GroupError, identity, request, session_dir, socket_path, source_path
 
 LEGACY = re.compile(r"^bash .*/(focus-tracker|snap-watcher)\.sh$|^[^ ]*/python[^ ]* [^ ]*/(autotiling|overflow-watcher\.py)( |$)")
 READ_ONLY_ACTIONS = {"status", "window-menu", "session-view", "placement",
@@ -253,22 +254,55 @@ def start():
         raise GroupError("Workspace controller did not start; see " + str(directory / "controller.log"))
 
 
-def bar_text(status):
+def _bar_theme_path():
+    override = os.environ.get("I3_WALLPAPER_STATE_DIR")
+    try:
+        root = Path(override) if override else session_dir()
+    except (GroupError, OSError):
+        return None
+    return root / "wallpaper-theme.json"
+
+
+def read_bar_theme(path=None):
+    target = _bar_theme_path() if path is None else path
+    if target is None:
+        return None
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _peek_owner_path():
+    return Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "i3-polybar-peek.owner"
+
+
+def bar_text(status, theme=None, peek=False):
+    colors = {name: os.environ.get("GROUP_" + name.upper(), default) for name, default in (
+        ("foreground", "#e0e0e0"), ("primary", "#89b4fa"), ("disabled", "#6c7086"),
+        ("alert", "#f38ba8"), ("focusblock", "#33ffffff"),
+        ("backdrop", "#d9000000"), ("peek_focusblock", "#d9333333"))}
+    if isinstance(theme, dict):
+        for name in colors:
+            if isinstance(theme.get(name), str):
+                colors[name] = theme[name]
     if not status["ready"]:
-        return "%{F#f38ba8}groups unavailable%{F-}"
+        bg, end = (f"%{{B{colors['backdrop']}}}", "%{B-}") if peek else ("", "")
+        return f"{bg}%{{F{colors['alert']}}}groups unavailable%{{F-}}{end}"
     selected, groups = status["selected"], status["groups"]
     command = shlex.quote(str(source_path("workspace-action.sh")))
     urgent = {identity(ws["num"], groups)[0] for ws in status["workspaces"]
               if ws["urgent"] and identity(ws["num"], groups)}
     occupied = {window["group"][0] for window in status.get("windows", [])}
 
-    colors = {name: os.environ.get("GROUP_" + name.upper(), default) for name, default in (
-        ("foreground", "#e0e0e0"), ("primary", "#89b4fa"), ("disabled", "#6c7086"),
-        ("alert", "#f38ba8"), ("focusblock", "#33ffffff"))}
-
     def button(text, action, color, active=False):
-        background = f"%{{B{colors['focusblock']}}}" if active else ""
-        return f"%{{A1:{command} {action}:}}{background}%{{F{colors[color]}}} {text} %{{F-}}%{{B-}}%{{A}}"
+        if peek:
+            bg = f"%{{B{colors['peek_focusblock'] if active else colors['backdrop']}}}"
+        else:
+            bg = f"%{{B{colors['focusblock']}}}" if active else ""
+        end = "%{B-}" if bg else ""
+        return f"%{{A1:{command} {action}:}}{bg}%{{F{colors[color]}}} {text} %{{F-}}{end}%{{A}}"
 
     def scroll(text, up, down):
         return f"%{{A4:{command} {up}:}}%{{A5:{command} {down}:}}{text}%{{A}}%{{A}}"
@@ -284,25 +318,84 @@ def bar_text(status):
             continue
         color = "primary" if ws["focused"] else "alert" if ws["urgent"] else "disabled" if ws["visible"] else "foreground"
         slots.append(button(str(current[1]), f"switch {current[1]} --group {selected} --click", color, ws["focused"]))
+    sep_bg, sep_end = (f"%{{B{colors['backdrop']}}}", "%{B-}") if peek else ("", "")
+    sep = f"{sep_bg}%{{F{colors['foreground']}}} | %{{F-}}{sep_end}"
     return (scroll(tabs, "group-relative -1 --quiet", "group-relative 1 --quiet") +
-            scroll(" | " + "".join(slots), f"cycle -1 --group {selected}", f"cycle 1 --group {selected}"))
+            scroll(sep + "".join(slots), f"cycle -1 --group {selected}", f"cycle 1 --group {selected}"))
 
 
 def bar():
+    theme_path = _bar_theme_path()
+    peek_path = _peek_owner_path()
+    targets = [peek_path] if theme_path is None else [theme_path, peek_path]
+    watcher = DirWatch(targets)
     previous = None
-    while True:
-        statuses = subscribe()
+    last_status = None
+
+    def emit(status):
+        nonlocal previous
+        output = bar_text(status, read_bar_theme(theme_path), peek=peek_path.exists())
+        if output != previous:
+            print(output, flush=True)
+            previous = output
+        return output
+
+    try:
         while True:
+            sock = socket.socket(socket.AF_UNIX)
             try:
-                output = bar_text(next(statuses))
-            except (GroupError, StopIteration):
-                output = "%{F#f38ba8}groups unavailable%{F-}"
-            if output != previous:
-                print(output, flush=True)
-                previous = output
-            if "unavailable" in output:
-                break
-        time.sleep(1)
+                sock.settimeout(5)
+                sock.connect(str(session_dir() / "controller.sock"))
+                sock.sendall(b'{"action": "subscribe"}\n')
+                sock.setblocking(False)
+            except (GroupError, OSError):
+                sock.close()
+                emit(dict(ready=False))
+                time.sleep(1)
+                continue
+
+            buf = b""
+            extra = [watcher.fd] if watcher is not None and watcher.fd >= 0 else []
+            try:
+                while True:
+                    readable, _, _ = select.select([sock, *extra], [], [])
+                    theme_hit = watcher is not None and watcher.fd in readable and watcher.changed()
+                    disconnected = False
+                    latest = None
+                    if sock in readable:
+                        while True:
+                            try:
+                                chunk = sock.recv(65536)
+                            except BlockingIOError:
+                                break
+                            except OSError:
+                                disconnected = True
+                                break
+                            if not chunk:
+                                disconnected = True
+                                break
+                            buf += chunk
+                        while b"\n" in buf:
+                            raw_line, buf = buf.split(b"\n", 1)
+                            try:
+                                latest = json.loads(raw_line)
+                            except ValueError:
+                                continue
+                    if latest is not None:
+                        last_status = latest
+                        if "unavailable" in emit(last_status):
+                            break
+                    elif theme_hit and last_status is not None:
+                        emit(last_status)
+                    if disconnected:
+                        emit(dict(ready=False))
+                        break
+            finally:
+                sock.close()
+            time.sleep(1)
+    finally:
+        if watcher is not None:
+            watcher.close()
 
 
 def window_menu():

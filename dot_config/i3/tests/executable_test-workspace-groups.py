@@ -184,6 +184,21 @@ class EntryTests(unittest.TestCase):
         self.assertNotIn("cycle", tabs)
         self.assertNotIn("group-relative", slots)
         self.assertIn("unavailable", entry.bar_text(dict(ready=False)))
+        theme = dict(foreground="#1a1b26", primary="#0f2f7a", alert="#991b1b", disabled="#4b5563",
+                     focusblock="#26000000", backdrop="#d9f8f9fe", peek_focusblock="#d9d3d4d8")
+        status = dict(ready=True, selected="B", groups=groups, workspaces=workspaces, windows=windows)
+        bare = entry.bar_text(status, theme, peek=False)
+        self.assertNotIn("#d9f8f9fe", bare)
+        self.assertIn("%{B#26000000}", bare)
+        peeking = entry.bar_text(status, theme, peek=True)
+        self.assertIn("%{B#d9f8f9fe}", peeking)
+        self.assertIn("%{B#d9d3d4d8}", peeking)
+        self.assertIn("%{B-}", peeking)
+        self.assertNotIn("%{{B-}}", peeking)
+        unavail_peek = entry.bar_text(dict(ready=False), theme, peek=True)
+        self.assertIn("%{B#d9f8f9fe}", unavail_peek)
+        self.assertTrue(unavail_peek.endswith("%{B-}"))
+        self.assertNotIn("%{{B-}}", unavail_peek)
 
 
 class SnapshotGroupsTests(unittest.TestCase):

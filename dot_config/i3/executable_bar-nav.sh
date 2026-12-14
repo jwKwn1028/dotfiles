@@ -29,14 +29,20 @@ click_right_opens=(1 1 0 0 0 0)
 scroll_down=("" "pactl set-sink-volume @DEFAULT_SINK@ -1%" "brightnessctl -q set 5%-" "" "" "")
 scroll_up=("" "pactl set-sink-volume @DEFAULT_SINK@ +1%" "brightnessctl -q set +5%" "" "" "")
 
+BAR_STATUS="${I3_BAR_STATUS:-$HOME/.config/polybar/scripts/bar-status.py}"
+
+bar_status_cmd() {
+  [ -r "$BAR_STATUS" ] || return 0
+  /usr/bin/python3 "$BAR_STATUS" "$@" >/dev/null 2>&1 || true
+}
+
 power_menu() {
   deselect_module "$(current_index)"
-  ipc powermenu open.0
+  bar_status_cmd powermenu-open 0
 }
 
 menu_close_all() {
-  ipc powermenu close
-  ipc powermenu-sel close
+  bar_status_cmd powermenu-close
 }
 
 ipc() {
@@ -44,8 +50,7 @@ ipc() {
 }
 
 date_toggle() {
-  ipc date toggle
-  ipc date-sel toggle
+  bar_status_cmd date-toggle
 }
 
 tray_window() {

@@ -70,6 +70,7 @@ class VolumeTests(unittest.TestCase):
         self.script = self.directory / "polybar/scripts/volume.py"
         self.script.parent.mkdir(parents=True)
         self.script.write_text(SOURCE.read_text())
+        (self.script.parent / "_theme.py").write_text((ROOT / "scripts/_theme.py").read_text())
         config = (ROOT / "config.ini").read_text().replace("#6c7086", "#123456")
         (self.directory / "polybar/config.ini").write_text(config)
         binary = self.directory / "bin"
@@ -238,11 +239,65 @@ class VolumeTests(unittest.TestCase):
         self.start()
         rows = self.rows("ipc")
         self.assertEqual([row[:3] for row in rows], [["action", "pulseaudio", "send"], ["action", "pulseaudio-sel", "send"]])
-        self.assertEqual(rows[0][3], rows[1][3])
+        self.assertNotIn("%{B", rows[0][3])
+        self.assertTrue(rows[0][3].startswith(" ") and rows[0][3].endswith(" "))
+        self.assertIn("%{B#4dffffff} ", rows[1][3])
+        self.assertIn("75%", rows[0][3])
+        self.assertIn("75%", rows[1][3])
         self.emit(b"Event 'change' on sink-input #7\nEvent 'new' on source #2\nEvent 'remove' on client #8\n")
         time.sleep(0.2)
         self.assertEqual(self.query_count(), 1)
         self.assertEqual(len(self.rows("ipc")), 2)
+
+    def test_theme_file_overrides_colors_and_updates_live(self):
+        theme_dir = self.directory / "theme"
+        theme_dir.mkdir(mode=0o700)
+        theme_file = theme_dir / "wallpaper-theme.json"
+        theme_file.write_text(json.dumps({
+            "foreground": "#1a1b26",
+            "disabled": "#4b5563",
+            "backdrop": "#d9f8f9fe",
+            "selection": "#40000000",
+            "peek_selection": "#d9babbc0",
+        }))
+        self.environment["I3_WALLPAPER_STATE_DIR"] = str(theme_dir)
+        peek_owner = self.directory / "runtime" / "i3-polybar-peek.owner"
+
+        normal = self.command("print").stdout
+        selected = self.command("print-sel").stdout
+        self.assertNotIn("%{B", normal)
+        self.assertIn("%{F#1a1b26}", normal)
+        self.assertIn("%{B#40000000}", selected)
+
+        self.start()
+        peek_owner.write_text("")
+        self.wait_for(lambda: any("%{F#1a1b26}" in row[3] and "%{B#d9f8f9fe}" in row[3] for row in self.rows("ipc")))
+        self.wait_for(lambda: any("%{B#d9babbc0}" in row[3] for row in self.rows("ipc")))
+
+        theme_file.write_text(json.dumps({
+            "foreground": "#ffffff",
+            "disabled": "#cdd6f4",
+            "backdrop": "#d9db343b",
+            "selection": "#4dffffff",
+            "peek_selection": "#d9e67176",
+        }))
+        self.wait_for(lambda: any("%{F#ffffff}" in row[3] and "%{B#d9db343b}" in row[3] for row in self.rows("ipc")))
+        self.wait_for(lambda: any("%{B#d9e67176}" in row[3] for row in self.rows("ipc")))
+
+        count_before = len(self.rows("ipc"))
+        peek_owner.unlink()
+        self.wait_for(
+            lambda: any(
+                row[1] == "pulseaudio" and "%{F#ffffff}" in row[3] and "%{B" not in row[3]
+                for row in self.rows("ipc")[count_before:]
+            )
+        )
+        self.wait_for(
+            lambda: any(
+                row[1] == "pulseaudio-sel" and "%{B#4dffffff}" in row[3]
+                for row in self.rows("ipc")[count_before:]
+            )
+        )
 
     def test_default_sink_mute_and_unchanged_events(self):
         self.start()

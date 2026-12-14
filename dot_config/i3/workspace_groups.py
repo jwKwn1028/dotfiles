@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import socket
+import struct
 import subprocess
 import tempfile
 
@@ -137,18 +139,64 @@ def request(action, **values):
     return result.get("result")
 
 
-def subscribe():
-    try:
-        with socket.socket(socket.AF_UNIX) as client:
-            client.settimeout(5)
-            client.connect(str(session_dir() / "controller.sock"))
-            client.sendall(b'{"action": "subscribe"}\n')
-            client.settimeout(None)
-            with client.makefile("rb") as stream:
-                for line in stream:
-                    yield json.loads(line)
-    except (OSError, ValueError) as error:
-        raise GroupError(f"Workspace controller unavailable: {error}") from error
+class DirWatch:
+    _HEADER = struct.Struct("=iIII")
+
+    def __init__(self, targets: list[Path]) -> None:
+        self.fd = -1
+        self.files: dict[tuple[int, bytes], bool] = {}
+        try:
+            libc = ctypes.CDLL(None, use_errno=True)
+            libc.inotify_init1.argtypes = [ctypes.c_int]
+            libc.inotify_init1.restype = ctypes.c_int
+            libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+            libc.inotify_add_watch.restype = ctypes.c_int
+            fd = libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
+            if fd < 0:
+                return
+            dirs: dict[Path, int] = {}
+            for target in targets:
+                parent = target.parent
+                parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                if parent not in dirs:
+                    wd = libc.inotify_add_watch(fd, os.fsencode(str(parent)), 0x000002C8)
+                    if wd < 0:
+                        continue
+                    dirs[parent] = wd
+                self.files[dirs[parent], os.fsencode(target.name)] = True
+            if not dirs:
+                os.close(fd)
+                return
+            self.fd = fd
+        except OSError:
+            self.close()
+
+    def changed(self) -> bool:
+        if self.fd < 0:
+            return False
+        hit = False
+        while True:
+            try:
+                data = os.read(self.fd, 65536)
+            except BlockingIOError:
+                return hit
+            except OSError:
+                return False
+            if not data:
+                return hit
+            offset = 0
+            while offset < len(data):
+                wd, mask, _, size = self._HEADER.unpack_from(data, offset)
+                offset += self._HEADER.size
+                name = data[offset : offset + size].split(b"\0", 1)[0]
+                offset += size
+                if (mask & 0x00004000) or (wd, name) in self.files:
+                    hit = True
+
+    def close(self) -> None:
+        if self.fd >= 0:
+            os.close(self.fd)
+            self.fd = -1
 
 
 def process_identity(pid):

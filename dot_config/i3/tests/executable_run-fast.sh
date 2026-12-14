@@ -128,6 +128,8 @@ run 'top-edge peek unit tests' \
     /usr/bin/python3 "$I3_ROOT/tests/test-top-edge-peek.py"
 run 'quit key unit tests' \
     /usr/bin/python3 "$I3_ROOT/tests/test-quit-key.py"
+run 'group wallpaper tests' \
+    /usr/bin/python3 "$I3_ROOT/tests/test-group-wallpaper.py"
 run 'zen URL state unit tests' \
     /usr/bin/python3 "$I3_ROOT/tests/test-zen-url-state.py"
 run 'crash log unit tests' /usr/bin/python3 "$I3_ROOT/tests/test-i3-crash-log.py"
@@ -167,6 +169,7 @@ run 'Polybar launcher tests' bash "$POLYBAR_ROOT/tests/test-launch.sh"
 run 'power confirmation tests' \
     bash "$POLYBAR_ROOT/tests/test-confirm-poweroff.sh"
 run 'volume watcher tests' /usr/bin/python3 "$POLYBAR_ROOT/tests/test-volume.py"
+run 'bar status tests' /usr/bin/python3 "$POLYBAR_ROOT/tests/test-bar-status.py"
 
 wait
 report

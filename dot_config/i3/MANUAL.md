@@ -16,6 +16,7 @@ i3/X11; Super is `Mod4`, Ctrl/Caps are swapped. See [Polybar](../polybar/docs.md
 | `Super+T` | Thunar; stays resident after the first window. |
 | `Super+P` / `XF86Display` | XFCE display settings. |
 | `Super+Shift+P` | Refresh display layout, wallpaper, and bars. |
+| `Super+Shift+W` | Re-roll group wallpapers. |
 | `Ctrl+Super+Z` / `Ctrl+Shift+Z` | Zed / Zen Browser Flatpak. |
 | `Super+G` | Helium, through `helium.desktop`, so any installed AppImage version. |
 | `Ctrl+Alt+Escape` (release) / `Ctrl+Shift+Escape` | `xkill` / `xfce4-taskmanager`. |
@@ -210,8 +211,11 @@ leaves. Dead holders release within 50 ms.
 
 External goes left at `0x0`; laptop stays right, or off with its lid closed.
 `I3_LAPTOP_OUTPUT` defaults to `eDP`, then connected `eDP*`/`LVDS*`; no panel
-leaves layout unchanged. Reconciles workspaces, dunst, bars, and
-`~/.wallpaper-{laptop,external}.png`. `I3_DISPLAY_SETUP_DELAY`: login 1 s, reload 0.
+leaves layout unchanged. Reconciles workspaces, dunst, bars, and wallpaper
+(`group-wallpaper.py` cycles `wallpaper-colors.json` every 10 min without
+repeats, reloads live edits via `chezmoi edit --apply`, and exposes
+`list`/`reroll`/`status`; `wallpaper.sh` falls back to
+`~/.wallpaper-{laptop,external}.png`). `I3_DISPLAY_SETUP_DELAY`: login 1 s, reload 0.
 
 RandR debounce: `I3_RANDR_HOTPLUG_QUIET=0.7`; lid-only changes are silent (0.15 s).
 USB inspection: `usb-hotplug.sh --dump`. Overrides: `I3_USB_TYPEC_BUSES`,
@@ -284,8 +288,9 @@ i3 Python helpers use system Python with i3ipc, Xlib, and lz4.
 
 ## Runtime and State Files
 
-Runtime: `i3-groups-<hash>/`, `i3-polybar-*`, `i3-*-mode.restore-hidden`,
-`i3-titles.state`, `tile-snap-<id>.lock` under `$XDG_RUNTIME_DIR`.
+Runtime: `i3-groups-<hash>/` (controller + `wallpaper-*`), `i3-polybar-*`,
+`i3-*-mode.restore-hidden`, `i3-titles.state`, `tile-snap-<id>.lock` under
+`$XDG_RUNTIME_DIR`; swatches in `$XDG_CACHE_HOME/i3-wallpaper/`.
 Logs rotate around 200 KB: `~/.local/state/i3/snap.log`,
 `~/.local/state/polybar/polybar-<output>.log`, and `controller.log`
 (previous run: `controller.log.1`).

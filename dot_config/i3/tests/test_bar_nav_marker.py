@@ -13,6 +13,7 @@ from unittest import mock
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 SOURCE = ROOT / "bar-nav-marker.py"
 if not SOURCE.exists():
     SOURCE = ROOT / "executable_bar-nav-marker.py"
@@ -25,12 +26,20 @@ class FakeBlock:
     def __init__(self):
         self.rect = None
         self.visible = False
+        self.fill = None
+        self.clears = 0
+
+    def change_attributes(self, *, background_pixel):
+        self.fill = background_pixel
 
     def configure(self, *, x, y, width, height, stack_mode):
         self.rect = (x, y, width, height)
 
     def map(self):
         self.visible = True
+
+    def clear_area(self, x, y, width, height):
+        self.clears += 1
 
     def unmap(self):
         self.visible = False
@@ -216,6 +225,18 @@ class MarkerTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             marker.FileWatch(self.state, self.directory / "missing" / "position")
         self.assertEqual(set(os.listdir("/proc/self/fd")), before)
+
+    def test_marker_uses_wallpaper_theme_fill_when_present(self):
+        theme_dir = self.directory / "theme"
+        theme_dir.mkdir()
+        (theme_dir / "wallpaper-theme.json").write_text('{"marker_fill": 1073741824}\n')
+        with mock.patch.dict(os.environ, {"I3_WALLPAPER_STATE_DIR": str(theme_dir)}):
+            self.start()
+            self.draw((10, 20, 30, 40))
+            self.assertEqual(self.dsp.block.fill, 0x40000000)
+            self.assertGreaterEqual(self.dsp.block.clears, 1)
+            self.state.unlink()
+            self.finished()
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ One bar per active output, hidden initially; the tray uses the laptop panel
 | --- | --- | --- | --- |
 | Group tab | Select that group on both screens. | — | Up/down: previous/next group; no wrap. |
 | Workspace | Switch to that slot of the selected group. | — | Up/down: previous/next slot. |
-| Date/time | — | Task calendar (`tcal`) in the browser. | — |
+| Date/time | Toggle long date/seconds. | Task calendar (`tcal`) in the browser. | — |
 | Volume | Toggle mute. | `pavucontrol`. | ±1%. |
 | Battery | XFCE power settings. | — | Brightness ±5%. |
 | Network/Bluetooth tray | Applet menu. | Context menu. | Applet-defined. |
@@ -26,8 +26,9 @@ CPU/memory are display-only. Power offers shutdown, restart, lock, and an
 exit-i3 submenu; shutdown/restart require confirmation, with timeout cancelling.
 
 Volume shows the loudest channel; scrolling preserves balance and caps at 100%
-(keyboard may exceed it). One event-driven watcher feeds both bars and reconnects
-after audio restarts; disconnected bars show `unavailable`.
+(keyboard may exceed it). `volume.py watch` and `bar-status.py watch` feed both
+bars (`unavailable` while audio is down); text modules follow
+`wallpaper-theme.json` and add a `#d9` backdrop only during peeks.
 
 ## Keyboard bar mode
 

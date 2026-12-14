@@ -24,6 +24,13 @@ if [ ! -f "$NAV" ]; then
   NAV="$TEST_TMP/bar-nav.sh"
 fi
 
+export I3_BAR_STATUS="$TEST_TMP/bar-status.py"
+cat > "$I3_BAR_STATUS" <<EOF
+import sys
+with open("$IPC_LOG", "a") as handle:
+    handle.write("bar-status:" + " ".join(sys.argv[1:]) + "\n")
+EOF
+
 nav() {
   bash "$NAV" "$@"
 }
@@ -203,23 +210,20 @@ reset_log
 nav click
 logged '#powermenu-sel.module_hide' || fail "the power stop kept its block"
 logged '#powermenu.module_show' || fail "the power stop did not restore the module"
-logged '#powermenu.open.0' || fail "the power stop did not expand the bar's menu"
-logged '#powermenu-sel.open.0' && fail "the power stop expanded the hidden twin"
+logged 'bar-status:powermenu-open 0' || fail "the power stop did not expand the bar's menu"
 logged 'i3:mode "default"' && fail "the power stop left bar mode"
 [ -e "$STATE" ] || fail "the power stop closed the cursor"
 
 : > "$RESTORE"
 reset_log
 nav close
-logged '#powermenu.close' || fail "close left the power menu expanded"
-logged '#powermenu-sel.close' || fail "close left the twin's power menu expanded"
+logged 'bar-status:powermenu-close' || fail "close left the power menu expanded"
 logged 'hide' || fail "close did not put the bar back to hidden"
 
 printf '0\n' > "$STATE"
 reset_log
 nav click
-logged '#date.toggle' || fail "left-click did not toggle the clock format"
-logged '#date-sel.toggle' || fail "left-click did not toggle the selected clock format"
+logged 'bar-status:date-toggle' || fail "left-click did not toggle the clock format"
 
 reset_log
 HOME="$TCAL_HOME" nav click-right

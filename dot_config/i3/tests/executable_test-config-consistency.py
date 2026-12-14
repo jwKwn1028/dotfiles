@@ -122,21 +122,18 @@ class ConfigConsistencyTests(unittest.TestCase):
 
     def test_power_menu_uses_current_actions_and_safe_commands(self) -> None:
         self.assertNotRegex(self.polybar, r"\bmenu-(?:open|close)(?:-|\b)")
-        self.assertRegex(
-            self.polybar,
-            r"(?m)^menu-0-0-exec\s*=.*confirm-poweroff\.sh poweroff$",
-        )
-        self.assertRegex(
-            self.polybar,
-            r"(?m)^menu-0-1-exec\s*=.*confirm-poweroff\.sh reboot$",
-        )
-        self.assertRegex(self.polybar, r"(?m)^menu-0-2-exec\s*=\s*\$HOME/\.config/i3/lock\.sh$")
-        self.assertRegex(
-            self.polybar, r"(?m)^menu-0-3-exec\s*=\s*#powermenu\.open\.1$"
-        )
-        self.assertRegex(
-            self.polybar, r"(?m)^menu-1-0-exec\s*=\s*#powermenu\.open\.0$"
-        )
+        bar_status = POLYBAR_ROOT / "scripts" / "bar-status.py"
+        if not bar_status.exists():
+            bar_status = POLYBAR_ROOT / "scripts" / "executable_bar-status.py"
+        source = bar_status.read_text(encoding="utf-8")
+        self.assertIn("scripts/bar-status.py powermenu", self.polybar)
+        self.assertIn("exec /usr/bin/python3 ~/.config/polybar/scripts/bar-status.py watch", self.i3_config)
+        self.assertIn('[confirm, "poweroff"]', source)
+        self.assertIn('[confirm, "reboot"]', source)
+        self.assertIn("lock.sh", source)
+        self.assertIn('["i3-msg", "exit"]', source)
+        self.assertIn("powermenu-open 1", source)
+        self.assertIn("powermenu-open 0", source)
 
     def test_resurrect_restore_uses_shared_polybar_helpers(self) -> None:
         self.assertIn('. "$DIR/_polybar-common.sh"', self.restore)
@@ -157,7 +154,7 @@ class ConfigConsistencyTests(unittest.TestCase):
         self.assertEqual(config["module/pulseaudio"]["initial"], "1")
         self.assertIn("scripts/volume.py", config["module/pulseaudio"]["hook-0"])
         self.assertEqual(config["module/pulseaudio-sel"]["inherit"], "module/pulseaudio")
-        self.assertEqual(config["module/pulseaudio-sel"]["format-background"], "${colors.selection}")
+        self.assertIn("scripts/volume.py print-sel", config["module/pulseaudio-sel"]["hook-0"])
         self.assertIn("exec /usr/bin/python3 ~/.config/polybar/scripts/volume.py watch", self.i3_config)
 
     def test_locked_watchers_close_the_lock_in_their_subscribers(self) -> None:

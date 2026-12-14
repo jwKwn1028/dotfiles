@@ -34,6 +34,7 @@ bindsym $mod+t                exec --no-startup-id dbus-send --session --print-r
 bindsym $mod+p                exec --no-startup-id xfce4-display-settings --minimal
 bindsym XF86Display           exec --no-startup-id xfce4-display-settings --minimal
 bindsym $mod+Shift+p          exec --no-startup-id ~/.config/i3/display-setup.sh
+bindsym $mod+Shift+w          exec --no-startup-id ~/.config/i3/group-wallpaper.py reroll
 # Not provisioned: upstream installer, ~/.local/bin.
 bindsym Control+$mod+z        exec --no-startup-id zed
 # bindsym Control+$mod+l        exec --no-startup-id ~/.config/i3/lock.sh  # reserved for workspace nav
@@ -294,7 +295,9 @@ exec_always --no-startup-id sh -c 'pkill -f "bash .*/usb-hotplug\.sh$"; setsid ~
 exec_always --no-startup-id sh -c 'pkill -f "^/usr/bin/python3 .*/super-polybar-listener\.py$"; exec /usr/bin/python3 ~/.config/i3/super-polybar-listener.py'
 exec_always --no-startup-id sh -c 'pkill -f "^/usr/bin/python3 .*/top-edge-peek\.py$"; exec /usr/bin/python3 ~/.config/i3/top-edge-peek.py'
 exec_always --no-startup-id sh -c 'pkill -f "^/usr/bin/python3 .*/quit-key\.py$"; exec /usr/bin/python3 ~/.config/i3/quit-key.py'
+exec_always --no-startup-id sh -c 'pkill -f "^/usr/bin/python3 .*/group-wallpaper\.py watch$"; exec /usr/bin/python3 ~/.config/i3/group-wallpaper.py watch'
 exec_always --no-startup-id sh -c 'pkill -f "^/usr/bin/python3 .*/polybar/scripts/volume\.py watch$"; exec /usr/bin/python3 ~/.config/polybar/scripts/volume.py watch'
+exec_always --no-startup-id sh -c 'pkill -f "^/usr/bin/python3 .*/polybar/scripts/bar-status\.py watch$"; exec /usr/bin/python3 ~/.config/polybar/scripts/bar-status.py watch'
 exec --no-startup-id xrdb -merge ~/.Xresources
 exec --no-startup-id xsetroot -cursor_name left_ptr
 exec_always --no-startup-id ~/.local/bin/touchpad apply

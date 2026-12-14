@@ -259,11 +259,11 @@ Two changes since the first audit reshape this port:
 
 ### `dot_config/i3/executable_wallpaper.sh`
 
-The `feh` caller that `display-setup.sh` invokes to reapply the wallpaper. It
-sets `$HOME/.wallpaper-laptop.png` and `$HOME/.wallpaper-external.png` with
-`feh --no-fehbg --bg-fill`, exiting silently when feh is absent.
+Applies `session_dir()/wallpaper-current` via `feh` (fallback:
+`$HOME/.wallpaper-{laptop,external}.png`).
 
-Use swaybg or output bg directives per output; express laptop/external wallpapers separately.
+In Sway, keep `group-wallpaper.py` and replace the setter with
+`swaymsg output '*' bg '#rrggbb' solid_color` (or `swaybg` for images).
 
 ### `dot_local/bin/executable_touchpad` and `executable_dot_toggle-touchpad.sh`
 

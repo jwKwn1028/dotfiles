@@ -110,6 +110,7 @@ class ProvisioningContractTests(unittest.TestCase):
             ("zenity", polybar_file("scripts/confirm-poweroff.sh"), "zenity"),
             ("xss-lock", config, "xss-lock"),
             ("i3lock", source_file("lock.sh"), "exec i3lock -n"),
+            ("feh", source_file("wallpaper.sh"), "feh --no-fehbg"),
             ("unclutter-xfixes", config, "unclutter-xfixes"),
             ("policykit-1-gnome", config, "polkit-gnome-authentication-agent-1"),
         )
