@@ -157,6 +157,21 @@ class ConfigConsistencyTests(unittest.TestCase):
         self.assertIn("scripts/volume.py print-sel", config["module/pulseaudio-sel"]["hook-0"])
         self.assertIn("exec /usr/bin/python3 ~/.config/polybar/scripts/volume.py watch", self.i3_config)
 
+    def test_ipc_modules_use_output_tag_not_label(self) -> None:
+        import configparser
+
+        config = configparser.ConfigParser(interpolation=None)
+        config.read_string(self.polybar)
+        ipc_sections = [
+            name
+            for name in config.sections()
+            if name.startswith("module/") and config[name].get("type") == "custom/ipc"
+        ]
+        self.assertTrue(ipc_sections)
+        for name in ipc_sections:
+            with self.subTest(module=name):
+                self.assertEqual(config[name].get("format"), "<output>")
+
     def test_locked_watchers_close_the_lock_in_their_subscribers(self) -> None:
         checked = 0
         for path in I3_ROOT.glob("*.sh"):

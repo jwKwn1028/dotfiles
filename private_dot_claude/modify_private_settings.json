@@ -22,11 +22,11 @@ except ValueError as exc:
 env = settings.get("env")
 permissions = settings.get("permissions")
 matches = (
-    settings.get("model") == "opus[1m]"
+    settings.get("model") == "claude-opus-5-5"
     and isinstance(env, dict)
     and env.get("ENABLE_TOOL_SEARCH") == "auto:50"
     and isinstance(permissions, dict)
-    and permissions.get("defaultMode") == "manual"
+    and permissions.get("defaultMode") == "auto"
     and settings.get("disableRemoteControl") is True
     and settings.get("effortLevel") == "xhigh"
     and settings.get("tui") == "fullscreen"
@@ -45,9 +45,9 @@ if not isinstance(permissions, dict):
     settings["permissions"] = permissions
 
 # Preserve installer-owned and unrelated keys.
-settings["model"] = "opus[1m]"
+settings["model"] = "claude-opus-5-5"
 env["ENABLE_TOOL_SEARCH"] = "auto:50"
-permissions["defaultMode"] = "manual"
+permissions["defaultMode"] = "auto"
 settings["disableRemoteControl"] = True
 settings["effortLevel"] = "xhigh"
 settings["tui"] = "fullscreen"

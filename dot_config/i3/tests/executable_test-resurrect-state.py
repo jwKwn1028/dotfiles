@@ -316,6 +316,15 @@ class RestoreTests(unittest.TestCase):
                 self.assertEqual(result[1]["command"][-1], "https://two.test")
                 self.assertEqual(result[2]["command"][-1], "https://three.test")
 
+    def test_an_inferred_page_never_replaces_a_complete_capture(self):
+        complete = [dict(workspace="1", window_id="1", browser="helium", url="https://right.test",
+                         capture_status="captured", session_file="/s", session_window_index=0)]
+        inferred = [dict(complete[0], url="https://other.test", capture_status="inferred")]
+        recovery = {"helium": complete}
+        SNAPSHOT.remember_browser_capture(recovery, "helium", inferred, allow_complete=True)
+        self.assertEqual(recovery["helium"], complete)
+        self.assertFalse(SNAPSHOT.complete_browser_capture(inferred))
+
     def test_browser_count_mismatch_warns_without_rewriting_commands(self):
         self.write(self.meta / "tree.json", dict(type="workspace", name="1", nodes=[
             dict(window=n, window_properties={"class": "zen"}) for n in (1, 2)]))

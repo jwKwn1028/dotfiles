@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import itertools
 import json
 import os
 import subprocess
@@ -23,6 +24,8 @@ assert SPEC is not None and SPEC.loader is not None
 ZEN = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ZEN)
 os.environ["HELIUM_PROFILE_ROOTS"] = ""  # Not the live session; HeliumSessionTests sets its own.
+MODIFIERS_RELEASED = ZEN.modifiers_released
+ZEN.modifiers_released = lambda: True  # Not the live keyboard; ModifierWaitTests uses the real one.
 
 import lz4.block  # noqa: E402  the subject bails out without it, so import after
 
@@ -341,7 +344,8 @@ class MatchPagesTests(unittest.TestCase):
         self.assertEqual(matches[0]["window_id"], "1")
 
     def test_an_unmatched_window_keeps_its_slot(self) -> None:
-        matches = ZEN.match_pages([self.window(1, "Nothing")], [self.page("https://d.test", "Docs")])
+        matches = ZEN.match_pages([self.window(1, "Nothing")],
+                                  [self.page("https://d.test", "Docs"), self.page("https://m.test", "Mail")])
         self.assertEqual([(match["window_id"], match["url"]) for match in matches], [("1", None)])
         self.assertEqual((matches[0]["capture_status"], matches[0]["capture_reason"]),
                          ("missing", "no-matching-session-page"))
@@ -393,6 +397,27 @@ class MatchPagesTests(unittest.TestCase):
         self.assertEqual({m["window_id"]: m["url"] for m in matches},
                          {"1": "https://hel.test", "2": "https://zen.test"})
 
+    def test_an_inferable_browsers_lone_window_takes_its_lone_page_as_inferred(self) -> None:
+        # Helium titles an in-page YouTube navigation after the previous video.
+        matches = ZEN.match_pages([self.window(1, "New video - YouTube - Helium", browser="helium")],
+                                  [self.page("https://y.test/new", "Old video - YouTube", browser="helium")],
+                                  inferable={"helium"})
+        self.assertEqual((matches[0]["url"], matches[0]["capture_status"], matches[0]["capture_reason"]),
+                         ("https://y.test/new", "inferred", "only-window"))
+
+    def test_without_inference_evidence_a_lone_page_is_not_taken(self) -> None:
+        window, page = self.window(1, "New", browser="helium"), self.page("https://a.test", "A", browser="helium")
+        cases = (
+            ([window], [page], ()),
+            ([window], [page, self.page("https://b.test", "B", browser="helium")], {"helium"}),
+            ([window, self.window(2, "A", browser="helium")], [page], {"helium"}),
+        )
+        for windows, pages, inferable in cases:
+            with self.subTest(windows=len(windows), pages=len(pages), inferable=bool(inferable)):
+                matches = ZEN.match_pages(windows, pages, inferable=inferable)
+                self.assertIsNone(matches[0]["url"])
+                self.assertEqual(matches[0]["capture_reason"], "no-matching-session-page")
+
     def test_the_match_carries_the_page_provenance(self) -> None:
         matches = ZEN.match_pages([self.window(1, "Docs", workspace="7")],
                                   [self.page("https://d.test", "Docs")])
@@ -428,6 +453,18 @@ class LiveCaptureGateTests(unittest.TestCase):
         os.environ.pop("DISPLAY", None)
         self.assertEqual(ZEN.live_page_state([{"window_id": "1"}]), [])
         self.assertEqual(self.calls, [])
+
+    def test_held_modifiers_skip_the_capture_without_touching_focus(self) -> None:
+        os.environ["ZEN_LIVE_URL_CAPTURE"] = "1"
+        os.environ["DISPLAY"] = ":mock"
+        with (
+            patch.object(ZEN, "modifiers_released", return_value=False),
+            patch.object(ZEN, "xdotool") as xdotool,
+            patch.object(ZEN, "clipboard_text") as clipboard,
+        ):
+            self.assertEqual(ZEN.live_page_state([{"window_id": "1"}]), [])
+        xdotool.assert_not_called()
+        clipboard.assert_not_called()
 
     def test_missing_tools_skip_the_capture(self) -> None:
         os.environ.pop("ZEN_LIVE_URL_CAPTURE", None)
@@ -546,6 +583,74 @@ class LiveCaptureGateTests(unittest.TestCase):
         ):
             self.assertEqual([item["url"] for item in ZEN.live_page_state(windows)], ["https://docs.test"])
         self.assertEqual([call.args for call in restore.call_args_list], [("capture marker",), ("",)])
+
+
+class ModifierWaitTests(unittest.TestCase):
+    def run_probe(self, side_effect=None, returncode=0):
+        result = subprocess.CompletedProcess([], returncode)
+        with patch.object(ZEN.subprocess, "run", side_effect=side_effect, return_value=result) as run:
+            released = MODIFIERS_RELEASED()
+        return released, run
+
+    def test_the_probe_runs_bounded_with_stdout_discarded(self) -> None:
+        released, run = self.run_probe()
+        self.assertTrue(released)
+        self.assertEqual(run.call_args.args[0][-1], "--modifiers-released")
+        self.assertEqual((run.call_args.kwargs["timeout"], run.call_args.kwargs["stdout"]), (3.0, subprocess.DEVNULL))
+
+    def test_held_keys_a_timeout_or_a_crash_skip_address_bar_capture(self) -> None:
+        for side_effect, returncode in ((None, 1), (subprocess.TimeoutExpired("probe", 3.0), 0), (OSError(), 0)):
+            with self.subTest(side_effect=side_effect, returncode=returncode):
+                self.assertFalse(self.run_probe(side_effect, returncode)[0])
+
+
+@unittest.skipUnless(importlib.util.find_spec("Xlib"), "python-xlib is not installed")
+class ModifierProbeTests(unittest.TestCase):
+    class Display:
+        def __init__(self, held, close_error=None):
+            self.held = iter(held)
+            self.reads = 0
+            self.close_error = close_error
+
+        def get_modifier_mapping(self):
+            return [[50, 66], [37]]  # Shift_L, Caps_Lock; Control_L
+
+        def keycode_to_keysym(self, code, _index):
+            from Xlib import XK
+            return XK.XK_Caps_Lock if code == 66 else code
+
+        def query_keymap(self):
+            self.reads += 1
+            keymap = bytearray(32)
+            for code in next(self.held):
+                keymap[code // 8] |= 1 << (code % 8)
+            return keymap
+
+        def close(self):
+            if self.close_error:
+                raise self.close_error
+
+    def probe(self, fake, timeout=2.0):
+        from Xlib import display
+        with patch.object(display, "Display", return_value=fake), patch.object(ZEN.time, "sleep"):
+            return ZEN.probe_modifiers_released(timeout)
+
+    def test_waits_for_release_reading_the_keyboard_once_per_poll(self) -> None:
+        # Ctrl, then Shift, is held: per-key reads would see neither.
+        fake = self.Display([(37, 66), (50,), (66,)])
+        self.assertTrue(self.probe(fake))
+        self.assertEqual(fake.reads, 3)
+
+    def test_gives_up_while_a_modifier_stays_held(self) -> None:
+        self.assertFalse(self.probe(self.Display(itertools.repeat((50,))), timeout=0))
+
+    def test_a_failing_close_does_not_escape(self) -> None:
+        self.assertTrue(self.probe(self.Display([()], close_error=ConnectionError("closed"))))
+
+    def test_an_unreachable_display_counts_as_held(self) -> None:
+        from Xlib import display
+        with patch.object(display, "Display", side_effect=OSError("no display")):
+            self.assertFalse(ZEN.probe_modifiers_released())
 
 
 class LiveKeyTests(unittest.TestCase):
@@ -786,6 +891,45 @@ class HeliumSessionTests(unittest.TestCase):
                          [("https://b.test/one", "인생 Page", "helium"), ("https://c.test/", "C", "helium")])
         windows = [dict(workspace="4", window_id="7", title="C - Helium", title_key="C", browser="helium")]
         self.assertEqual([match["url"] for match in ZEN.match_pages(windows, ZEN.active_pages())], ["https://c.test/"])
+
+    @staticmethod
+    def desktop(*workspaces):
+        """An i3 tree with one Helium window per workspace."""
+        return json.dumps({"type": "root", "nodes": [
+            {"type": "workspace", "name": name, "nodes": [
+                {"window": 100 + n, "window_properties": {"class": "Helium", "title": "T - Helium"}}]}
+            for n, name in enumerate(workspaces)]})
+
+    def inferable(self, tree, browser="helium"):
+        windows = [dict(workspace="11", window_id="100", title="T - Helium", title_key="T", browser=browser)]
+        with patch.object(ZEN, "run_command", return_value=tree) as run:
+            return ZEN.inferable_browsers(windows), run
+
+    def write_session(self, profile, url):
+        sessions = self.sessions.parent.parent / profile / "Sessions"
+        sessions.mkdir(parents=True, exist_ok=True)
+        (sessions / "Session_1").write_bytes(snss(pair(0, 1, 10), navigation(10, 0, url, "Old"), pair(8, 1, 0)))
+
+    def test_one_desktop_window_and_one_session_window_allow_inference(self) -> None:
+        self.write_session("Default", "https://y.test/")
+        self.assertEqual(self.inferable(self.desktop("11"))[0], {"helium"})
+
+    def test_another_groups_window_prevents_inference(self) -> None:
+        self.write_session("Default", "https://y.test/")
+        self.assertEqual(self.inferable(self.desktop("11", "3"))[0], set())
+
+    def test_a_blank_window_and_an_inactive_profile_prevent_inference(self) -> None:
+        self.write_session("Default", "about:blank")
+        self.write_session("Profile 2", "https://old.test/")
+        self.assertEqual([page["url"] for page in ZEN.active_pages()], ["https://old.test/"])
+        self.assertEqual(self.inferable(self.desktop("11"))[0], set())
+
+    def test_an_unreadable_desktop_or_another_browser_prevents_inference(self) -> None:
+        self.write_session("Default", "https://y.test/")
+        self.assertEqual(self.inferable(None)[0], set())
+        inferable, run = self.inferable(self.desktop("11"), browser="zen")
+        self.assertEqual(inferable, set())
+        run.assert_not_called()
 
     def test_unreadable_or_foreign_files_give_no_pages(self) -> None:
         (self.sessions / "Session_1").write_bytes(b"not a session")

@@ -14,7 +14,7 @@ adjust-cell-height = 15%
 window-width = 120
 window-height = 36
 window-inherit-font-size = true
-window-padding-x = 8
+window-padding-x = 3
 # Only the leftover height, split by balance; 8 left a row-high gap under the tmux bar.
 window-padding-y = 0
 window-padding-balance = true

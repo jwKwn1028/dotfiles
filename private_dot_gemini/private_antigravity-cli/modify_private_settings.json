@@ -4,7 +4,7 @@
 import json
 import sys
 
-MODEL = "Gemini 4 Carbon (High)"
+MODEL = "Gemini 4 Neon (xhigh)"
 
 data = sys.stdin.buffer.read()
 try:

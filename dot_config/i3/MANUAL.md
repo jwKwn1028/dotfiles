@@ -257,10 +257,13 @@ validate and `restore --previous` to recover the prior generation.
 With the pinned plugin, tmux batches restore commands and reuses one process
 scan for `ps` saves.
 
-Manual saves verify address-bar copies. Autosaves match session files across
-groups. Save and restore warn when URLs are missing or cannot be paired with
-launch commands. For manual recovery, the snapshot's `meta/browser-recovery.json`
-holds each browser's last complete capture or unverified fallback URLs.
+Manual saves verify address-bar copies, after the shortcut's keys are released.
+Autosaves match session files across groups by title. When the desktop and all
+Helium session files each hold one Helium window, an unmatched one takes that
+page as `inferred`, never a complete capture. Save and restore warn when URLs
+are missing or cannot be paired with launch commands. For manual recovery, the
+snapshot's `meta/browser-recovery.json` holds each browser's last complete
+capture or unverified fallback URLs.
 
 `ZEN_LIVE_URL_CAPTURE=0` disables address-bar capture. `ZEN_PROFILE_ROOTS`,
 `HELIUM_PROFILE_ROOTS` and `I3_RESURRECT_PROC_ROOT` override lookup roots.

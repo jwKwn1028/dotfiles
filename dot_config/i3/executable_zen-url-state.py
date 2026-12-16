@@ -172,13 +172,13 @@ def snss_navigation(payload):
     return tab, index, url, title
 
 
-def pages_from_chromium_session(path, browser="helium"):
-    """Each open window's selected page."""
+def read_chromium_session(path):
+    """Tabs, each window's selected tab index, and closed tab and window ids."""
+    tabs, windows, closed = {}, {}, set()
     try:
         data = path.read_bytes()
     except OSError:
-        return []
-    tabs, windows, closed = {}, {}, set()
+        return tabs, windows, closed
     for command, payload in snss_commands(data):
         try:
             if command == 0:  # SetTabWindow: window, tab
@@ -200,6 +200,19 @@ def pages_from_chromium_session(path, browser="helium"):
                 closed.add((command, struct.unpack_from("<i", payload)[0]))
         except (struct.error, UnicodeError):
             continue
+    return tabs, windows, closed
+
+
+def chromium_window_count(path):
+    """Open windows, blank ones included."""
+    tabs, windows, closed = read_chromium_session(path)
+    ids = set(windows) | {tab["window"] for number, tab in tabs.items() if "window" in tab and (16, number) not in closed}
+    return len({window for window in ids if (17, window) not in closed})
+
+
+def pages_from_chromium_session(path, browser="helium"):
+    """Each open window's selected page."""
+    tabs, windows, closed = read_chromium_session(path)
     pages = []
     for window_index, (window, selected) in enumerate(windows.items()):
         if (17, window) in closed:
@@ -357,7 +370,8 @@ def walk_i3(node, workspace=None):
         yield from walk_i3(child, workspace)
 
 
-def match_pages(windows, pages, live_matches=()):
+def match_pages(windows, pages, live_matches=(), inferable=()):
+    """Pair windows with pages by title; `inferable` browsers' lone window takes their lone page."""
     def key(row):
         return row.get("browser", "zen"), row["title_key"]
 
@@ -367,6 +381,11 @@ def match_pages(windows, pages, live_matches=()):
     for page in pages:
         if page["title_key"] and is_reopenable_url(page.get("url")):
             by_title.setdefault(key(page), {}).setdefault(page["url"], page)
+
+    def take(match, page, reason, status="captured"):
+        match.update(page_title=page["title"], url=page["url"], profile=page["profile"],
+                     session_file=page["session_file"], session_window_index=page["session_window_index"],
+                     capture_status=status, capture_reason=reason)
 
     matches = []
     for window in windows:
@@ -380,14 +399,33 @@ def match_pages(windows, pages, live_matches=()):
         elif len(candidates) > 1:
             match.update(capture_status="ambiguous", capture_reason="conflicting-session-urls")
         elif candidates:
-            page = next(iter(candidates.values()))
-            match.update(page_title=page["title"], url=page["url"], profile=page["profile"],
-                         session_file=page["session_file"], session_window_index=page["session_window_index"],
-                         capture_status="captured", capture_reason="session-file")
+            take(match, next(iter(candidates.values())), "session-file")
         else:
             match.update(capture_status="missing", capture_reason="no-matching-session-page")
         matches.append(match)
+
+    # Session titles lag in-page navigation (YouTube).
+    for browser in inferable:
+        own = [match for match in matches if match.get("browser", "zen") == browser]
+        urls = {page["url"]: page for page in pages
+                if page.get("browser", "zen") == browser and is_reopenable_url(page.get("url"))}
+        if len(own) == 1 and own[0]["capture_reason"] == "no-matching-session-page" and len(urls) == 1:
+            # Inferred, so it never replaces a complete capture in browser-recovery.json.
+            take(own[0], next(iter(urls.values())), "only-window", status="inferred")
     return matches
+
+
+def inferable_browsers(windows):
+    """Browsers whose one desktop window is the one open window across their session files."""
+    if not any(window.get("browser") == "helium" for window in windows):
+        return set()  # Only Chromium session files list every window, blank ones included.
+    try:
+        desktop = [window for window in walk_i3(json.loads(run_command(["i3-msg", "-t", "get_tree"], timeout=2.0)))
+                   if window["browser"] == "helium"]
+    except (AttributeError, TypeError, ValueError):
+        return set()
+    session = sum(chromium_window_count(path) for path in helium_session_files())
+    return {"helium"} if len(desktop) == 1 and session == 1 else set()
 
 
 def command_available(name):
@@ -465,6 +503,43 @@ def window_active(window_id):
     return (xdotool("getactivewindow") or "").strip() == str(window_id)
 
 
+def modifiers_released():
+    """Wait for keys still held from the save shortcut: held Super turns Ctrl+C into Super+Ctrl+C."""
+    # A subprocess bounds X11 calls and keeps python-xlib's stdout warnings out of our JSON.
+    return run_command([sys.executable, "-B", __file__, "--modifiers-released"], timeout=3.0,
+                       stdout=subprocess.DEVNULL) is not None
+
+
+def probe_modifiers_released(timeout=2.0):
+    try:
+        from Xlib import XK, display
+    except ImportError:
+        return True  # Unchecked, as before this probe.
+    try:
+        connection = display.Display()
+    except Exception:
+        return False
+    try:
+        locks = {XK.XK_Caps_Lock, XK.XK_Num_Lock, XK.XK_Shift_Lock}
+        codes = {code for codes in connection.get_modifier_mapping() for code in codes
+                 if code and connection.keycode_to_keysym(code, 0) not in locks}
+        deadline = time.monotonic() + timeout
+        while True:
+            keymap = connection.query_keymap()
+            if not any(keymap[code // 8] >> (code % 8) & 1 for code in codes):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.02)
+    except Exception:
+        return False
+    finally:
+        try:
+            connection.close()
+        except Exception:
+            pass
+
+
 def live_url_for_window(window_id, write_marker):
     if not window_id:
         return None
@@ -498,6 +573,8 @@ def live_page_state(windows):
     if not os.environ.get("DISPLAY"):
         return []
     if not command_available("xdotool") or not command_available("xclip"):
+        return []
+    if not modifiers_released():
         return []
 
     active_window = (xdotool("getactivewindow") or "").strip()
@@ -549,11 +626,13 @@ def main():
         print("[]")
         return
     live_matches = live_page_state(windows)
-    matches = match_pages(windows, active_pages(), live_matches)
+    matches = match_pages(windows, active_pages(), live_matches, inferable_browsers(windows))
     print(json.dumps(matches, ensure_ascii=False))
 
 
 if __name__ == "__main__":
     if sys.argv[1:] in (["--clipboard-unowned"], ["--clear-clipboard"]):
         sys.exit(0 if probe_clipboard_unowned(clear=sys.argv[1] == "--clear-clipboard") else 1)
+    if sys.argv[1:] == ["--modifiers-released"]:
+        sys.exit(0 if probe_modifiers_released() else 1)
     main()

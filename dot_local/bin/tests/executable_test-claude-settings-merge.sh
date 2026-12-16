@@ -47,9 +47,9 @@ PY
 }
 
 # Keep the expected managed set independent of the implementation.
-managed_ok='d["model"] == "opus[1m]"
+managed_ok='d["model"] == "claude-opus-5-5"
     and d["env"]["ENABLE_TOOL_SEARCH"] == "auto:50"
-    and d["permissions"]["defaultMode"] == "manual"
+    and d["permissions"]["defaultMode"] == "auto"
     and d["disableRemoteControl"] is True
     and d["effortLevel"] == "xhigh"
     and d["tui"] == "fullscreen"'
@@ -124,9 +124,9 @@ done
 # Correct input must pass through byte-for-byte.
 cat >"$IN" <<'EOF'
 {
-    "model": "opus[1m]",
+    "model": "claude-opus-5-5",
     "env": {"ENABLE_TOOL_SEARCH": "auto:50"},
-    "permissions": {"defaultMode": "manual"},
+    "permissions": {"defaultMode": "auto"},
     "disableRemoteControl": true,
     "effortLevel": "xhigh",
     "tui": "fullscreen",
@@ -145,9 +145,9 @@ while IFS='|' read -r label mutation; do
     python3 - "$mutation" >"$IN" <<'PY'
 import json, sys
 d = {
-    "model": "opus[1m]",
+    "model": "claude-opus-5-5",
     "env": {"ENABLE_TOOL_SEARCH": "auto:50"},
-    "permissions": {"defaultMode": "manual"},
+    "permissions": {"defaultMode": "auto"},
     "disableRemoteControl": True,
     "effortLevel": "xhigh",
     "tui": "fullscreen",
